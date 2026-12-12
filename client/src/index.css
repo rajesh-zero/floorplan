@@ -68,3 +68,12 @@ svg {
   background-color: var(--border-strong);
   border-radius: 9999px;
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

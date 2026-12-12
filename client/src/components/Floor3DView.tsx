@@ -1676,10 +1676,108 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     };
 
     const domEl = renderer.domElement;
+    domEl.style.touchAction = 'none';
+
+    let touchMode: 'none' | 'rotate' | 'pinch' = 'none';
+    let touchLastX = 0;
+    let touchLastY = 0;
+    let touchDragDist = 0;
+    let pinchLastDist = 0;
+    let pinchLastMidX = 0;
+    let pinchLastMidY = 0;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        e.preventDefault();
+        touchMode = 'rotate';
+        touchLastX = e.touches[0].clientX;
+        touchLastY = e.touches[0].clientY;
+        touchDragDist = 0;
+      } else if (e.touches.length === 2) {
+        e.preventDefault();
+        touchMode = 'pinch';
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        pinchLastDist = Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+        pinchLastMidX = (t1.clientX + t2.clientX) / 2;
+        pinchLastMidY = (t1.clientY + t2.clientY) / 2;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (touchMode === 'rotate' && e.touches.length === 1) {
+        e.preventDefault();
+        const t = e.touches[0];
+        const dx = t.clientX - touchLastX;
+        const dy = t.clientY - touchLastY;
+        touchLastX = t.clientX;
+        touchLastY = t.clientY;
+        touchDragDist += Math.hypot(dx, dy);
+
+        const st = cameraStateRef.current;
+        st.azimuth -= dx * 0.0075;
+        st.polar = Math.max(0.14, Math.min(Math.PI / 2 - 0.04, st.polar - dy * 0.0075));
+        updateCamera();
+      } else if (touchMode === 'pinch' && e.touches.length === 2) {
+        e.preventDefault();
+        const t1 = e.touches[0];
+        const t2 = e.touches[1];
+        const curDist = Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+        const curMidX = (t1.clientX + t2.clientX) / 2;
+        const curMidY = (t1.clientY + t2.clientY) / 2;
+
+        const st = cameraStateRef.current;
+        const zoomFactor = pinchLastDist / curDist;
+        st.distance = Math.max(14, Math.min(260, st.distance * zoomFactor));
+
+        const dx = curMidX - pinchLastMidX;
+        const dy = curMidY - pinchLastMidY;
+        const panScale = st.distance * 0.0014;
+        const rightX = Math.cos(st.azimuth);
+        const rightZ = -Math.sin(st.azimuth);
+        const fwdX = -Math.sin(st.azimuth);
+        const fwdZ = -Math.cos(st.azimuth);
+        st.targetX -= (rightX * dx - fwdX * dy) * panScale;
+        st.targetZ -= (rightZ * dx - fwdZ * dy) * panScale;
+
+        pinchLastDist = curDist;
+        pinchLastMidX = curMidX;
+        pinchLastMidY = curMidY;
+        updateCamera();
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (touchMode === 'rotate' && e.touches.length === 0 && touchDragDist < 8 && sceneRef.current) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((touchLastX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((touchLastY - rect.top) / rect.height) * 2 + 1;
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObjects(sceneRef.current.pickables, false);
+        if (hits.length > 0 && hits[0].object.userData?.blockId) {
+          onSelectBlock(String(hits[0].object.userData.blockId));
+        } else {
+          onSelectBlock(null);
+        }
+      }
+      if (e.touches.length === 0) {
+        touchMode = 'none';
+      } else if (e.touches.length === 1) {
+        touchMode = 'rotate';
+        touchLastX = e.touches[0].clientX;
+        touchLastY = e.touches[0].clientY;
+        touchDragDist = 10;
+      }
+    };
+
     domEl.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
     domEl.addEventListener('wheel', onWheel, { passive: false });
+    domEl.addEventListener('touchstart', onTouchStart, { passive: false });
+    domEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    domEl.addEventListener('touchend', onTouchEnd);
+    domEl.addEventListener('touchcancel', onTouchEnd);
 
     return () => {
       ro.disconnect();
@@ -1687,6 +1785,10 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
       domEl.removeEventListener('wheel', onWheel);
+      domEl.removeEventListener('touchstart', onTouchStart);
+      domEl.removeEventListener('touchmove', onTouchMove);
+      domEl.removeEventListener('touchend', onTouchEnd);
+      domEl.removeEventListener('touchcancel', onTouchEnd);
       renderer.dispose();
       if (domEl.parentNode === container) {
         container.removeChild(domEl);
@@ -2113,7 +2215,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
       {/* Top-left Floor Height & Multi-floor controls */}
-      <div className="absolute left-4 top-4 flex flex-wrap items-center gap-2">
+      <div className="absolute left-3 top-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 sm:left-4 sm:top-4 sm:gap-2">
         <div className="flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-sm">
           <span className="font-semibold text-[var(--text-secondary)]">
             Floor {activeFloor} Height ({unit}):
@@ -2171,17 +2273,23 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       </div>
 
       {/* Bottom Controls Hint & Reset Camera */}
-      <div className="pointer-events-none absolute bottom-4 left-4 right-4 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-md backdrop-blur-sm">
-          <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Pan &nbsp;•&nbsp;{' '}
-          <span className="font-semibold text-[var(--text-primary)]">Ctrl + Drag:</span> Rotate &nbsp;•&nbsp;{' '}
-          <span className="font-semibold text-[var(--text-primary)]">Wheel:</span> Zoom
+      <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5 sm:bottom-4 sm:left-4 sm:right-4 sm:gap-2">
+        <div className="pointer-events-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2.5 py-1 text-[11px] text-[var(--text-secondary)] shadow-md backdrop-blur-sm sm:px-3 sm:py-1.5 sm:text-xs">
+          <span className="hidden sm:inline">
+            <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Pan &nbsp;•&nbsp;{' '}
+            <span className="font-semibold text-[var(--text-primary)]">Ctrl + Drag:</span> Rotate &nbsp;•&nbsp;{' '}
+            <span className="font-semibold text-[var(--text-primary)]">Wheel:</span> Zoom
+          </span>
+          <span className="sm:hidden">
+            <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Rotate &nbsp;•&nbsp;{' '}
+            <span className="font-semibold text-[var(--text-primary)]">2-Finger:</span> Pan/Zoom
+          </span>
         </div>
 
         <button
           type="button"
           onClick={resetCamera}
-          className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] shadow-md backdrop-blur-sm hover:border-blue-400"
+          className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] shadow-md backdrop-blur-sm hover:border-blue-400 sm:px-3 sm:py-1.5 sm:text-xs"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           Reset 3D View

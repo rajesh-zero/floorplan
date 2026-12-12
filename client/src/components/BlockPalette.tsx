@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChevronDown, ChevronRight, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react';
 import type { MeasurementUnit, RoomBlockType, StairVariant, WallThicknessIn } from '../types/floor';
 import {
   BLOCK_TEMPLATES,
@@ -18,6 +18,7 @@ interface BlockPaletteProps {
   onSelectStairVariant: (variant: StairVariant) => void;
   onSelectWallThickness: (thickness: WallThicknessIn) => void;
   onAddBlock: (type: RoomBlockType, options?: BlockCreateOptions) => void;
+  onCloseDrawer?: () => void;
 }
 
 const CATEGORIES: Array<{ id: string; title: string; types: RoomBlockType[] }> = [
@@ -86,6 +87,7 @@ export const BlockPalette: React.FC<BlockPaletteProps> = ({
   onSelectStairVariant,
   onSelectWallThickness,
   onAddBlock,
+  onCloseDrawer,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(CATEGORIES[0].id);
 
@@ -94,15 +96,27 @@ export const BlockPalette: React.FC<BlockPaletteProps> = ({
   };
 
   return (
-    <aside className="blueprint-scroll flex h-full w-72 shrink-0 flex-col overflow-y-auto border-r border-[var(--border-strong)] bg-slate-100/85 dark:bg-slate-900/90">
+    <aside className="blueprint-scroll flex h-full w-full flex-col overflow-y-auto border-r border-[var(--border-strong)] bg-slate-100/85 dark:bg-slate-900/90 lg:w-72 lg:shrink-0">
       <div className="border-b border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3">
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
             Room Blocks
           </h2>
-          <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-            {CATEGORIES.length} groups
-          </span>
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-md bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              {CATEGORIES.length} groups
+            </span>
+            {onCloseDrawer && (
+              <button
+                type="button"
+                onClick={onCloseDrawer}
+                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface-muted)] lg:hidden"
+                aria-label="Close blocks drawer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
         <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
           Click or drag any block onto the canvas. Blocks snap edge-to-edge.

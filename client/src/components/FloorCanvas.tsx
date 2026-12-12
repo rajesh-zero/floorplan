@@ -134,6 +134,14 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [liveBadge, setLiveBadge] = useState<string | null>(null);
   const [showLowerFloors, setShowLowerFloors] = useState<boolean>(true);
+  const pinchRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+    pxPerFt: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -141,8 +149,8 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         setViewport({
-          width: Math.max(320, entry.contentRect.width),
-          height: Math.max(320, entry.contentRect.height),
+          width: Math.max(240, entry.contentRect.width),
+          height: Math.max(240, entry.contentRect.height),
         });
       }
     });
@@ -187,8 +195,8 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
 
     const spanW = Math.max(10, maxX - minX);
     const spanH = Math.max(10, maxY - minY);
-    const padX = 140;
-    const padY = 120;
+    const padX = viewport.width < 640 ? 56 : 140;
+    const padY = viewport.width < 640 ? 72 : 120;
     const scaleX = (viewport.width - padX) / spanW;
     const scaleY = (viewport.height - padY) / spanH;
     const nextPxPerFt = Math.max(6, Math.min(28, Math.min(scaleX, scaleY)));
@@ -261,9 +269,9 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
   useEffect(() => {
     if (!dragState) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
-      const dxPx = e.clientX - dragState.startClientX;
-      const dyPx = e.clientY - dragState.startClientY;
+    const applyPointerMove = (clientX: number, clientY: number, isTouch: boolean) => {
+      const dxPx = clientX - dragState.startClientX;
+      const dyPx = clientY - dragState.startClientY;
 
       if (dragState.kind === 'pan') {
         setPan({ x: dragState.origPanX + dxPx, y: dragState.origPanY + dyPx });
@@ -271,6 +279,9 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
       }
 
       if (dragState.kind === 'move') {
+        if (isTouch && !dragState.moved && Math.hypot(dxPx, dyPx) < 4) {
+          return;
+        }
         const candX = dragState.origXFt + dxPx / pxPerFt;
         const candY = dragState.origYFt + dyPx / pxPerFt;
         const movingBlock = blocks.find((b) => b.id === dragState.blockId);
@@ -353,7 +364,14 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
       }
     };
 
-    const handleMouseUp = () => {
+    const handleMouseMove = (e: MouseEvent) => applyPointerMove(e.clientX, e.clientY, false);
+    const handleTouchMove = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      e.preventDefault();
+      applyPointerMove(e.touches[0].clientX, e.touches[0].clientY, true);
+    };
+
+    const finishDrag = () => {
       if (dragState.kind === 'move' && dragState.moved) {
         const blk = blocks.find((b) => b.id === dragState.blockId);
         if (blk) onMoveBlock(blk.id, blk.xFt, blk.yFt, true);
@@ -373,10 +391,16 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
     };
 
     window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
+    window.addEventListener('mouseup', finishDrag);
+    window.addEventListener('touchmove', handleTouchMove, { passive: false });
+    window.addEventListener('touchend', finishDrag);
+    window.addEventListener('touchcancel', finishDrag);
     return () => {
       window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
+      window.removeEventListener('mouseup', finishDrag);
+      window.removeEventListener('touchmove', handleTouchMove);
+      window.removeEventListener('touchend', finishDrag);
+      window.removeEventListener('touchcancel', finishDrag);
     };
   }, [
     blocks,
@@ -534,6 +558,63 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
           });
         }
       }}
+      onTouchStart={(e) => {
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          const rect = containerRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          setDragState(null);
+          pinchRef.current = {
+            dist: Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
+            midX: (t1.clientX + t2.clientX) / 2 - rect.left,
+            midY: (t1.clientY + t2.clientY) / 2 - rect.top,
+            pxPerFt,
+            panX: pan.x,
+            panY: pan.y,
+          };
+          return;
+        }
+        if (e.touches.length === 1) {
+          if (e.target === svgRef.current || (e.target as HTMLElement).dataset?.bg === 'true') {
+            onSelectBlock(null);
+            setDragState({
+              kind: 'pan',
+              startClientX: e.touches[0].clientX,
+              startClientY: e.touches[0].clientY,
+              origPanX: pan.x,
+              origPanY: pan.y,
+            });
+          }
+        }
+      }}
+      onTouchMove={(e) => {
+        const p = pinchRef.current;
+        if (e.touches.length === 2 && p) {
+          e.preventDefault();
+          const rect = containerRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          const t1 = e.touches[0];
+          const t2 = e.touches[1];
+          const curDist = Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
+          const curMidX = (t1.clientX + t2.clientX) / 2 - rect.left;
+          const curMidY = (t1.clientY + t2.clientY) / 2 - rect.top;
+          const nextZoom = Math.max(5, Math.min(48, p.pxPerFt * (curDist / p.dist)));
+          const ratio = nextZoom / p.pxPerFt;
+          setPxPerFt(nextZoom);
+          setPan({
+            x: curMidX - (p.midX - p.panX) * ratio,
+            y: curMidY - (p.midY - p.panY) * ratio,
+          });
+        }
+      }}
+      onTouchEnd={(e) => {
+        if (e.touches.length < 2) {
+          pinchRef.current = null;
+        }
+      }}
+      style={{ touchAction: 'none' }}
       className={`relative h-full w-full flex-1 select-none overflow-hidden bg-[var(--bg-canvas)] ${
         spacePressed ? 'cursor-grab' : 'cursor-default'
       }`}
@@ -818,6 +899,23 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                     blockId: block.id,
                     startClientX: e.clientX,
                     startClientY: e.clientY,
+                    origXFt: block.xFt,
+                    origYFt: block.yFt,
+                    widthFt: block.widthFt,
+                    depthFt: block.depthFt,
+                    moved: false,
+                  });
+                }}
+                onTouchStart={(e) => {
+                  if (e.touches.length !== 1) return;
+                  e.stopPropagation();
+                  onSelectBlock(block.id);
+                  if (block.locked) return;
+                  setDragState({
+                    kind: 'move',
+                    blockId: block.id,
+                    startClientX: e.touches[0].clientX,
+                    startClientY: e.touches[0].clientY,
                     origXFt: block.xFt,
                     origYFt: block.yFt,
                     widthFt: block.widthFt,
@@ -1306,16 +1404,8 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                   />
                   {!selectedBlock.locked &&
                     handles.map((h) => (
-                      <rect
+                      <g
                         key={h.id}
-                        x={h.hx - 4.5}
-                        y={h.hy - 4.5}
-                        width={9}
-                        height={9}
-                        rx={2}
-                        fill="#ffffff"
-                        stroke="#2563eb"
-                        strokeWidth={1.8}
                         style={{ cursor: HANDLE_CURSORS[h.id] }}
                         onMouseDown={(e) => {
                           e.stopPropagation();
@@ -1333,7 +1423,42 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                             minD: tpl.minDepthFt,
                           });
                         }}
-                      />
+                        onTouchStart={(e) => {
+                          if (e.touches.length !== 1) return;
+                          e.stopPropagation();
+                          setDragState({
+                            kind: 'resize',
+                            blockId: selectedBlock.id,
+                            handle: h.id,
+                            startClientX: e.touches[0].clientX,
+                            startClientY: e.touches[0].clientY,
+                            origXFt: selectedBlock.xFt,
+                            origYFt: selectedBlock.yFt,
+                            origW: selectedBlock.widthFt,
+                            origD: selectedBlock.depthFt,
+                            minW: tpl.minWidthFt,
+                            minD: tpl.minDepthFt,
+                          });
+                        }}
+                      >
+                        <rect
+                          x={h.hx - 11}
+                          y={h.hy - 11}
+                          width={22}
+                          height={22}
+                          fill="transparent"
+                        />
+                        <rect
+                          x={h.hx - 4.5}
+                          y={h.hy - 4.5}
+                          width={9}
+                          height={9}
+                          rx={2}
+                          fill="#ffffff"
+                          stroke="#2563eb"
+                          strokeWidth={1.8}
+                        />
+                      </g>
                     ))}
                 </g>
               );
@@ -1400,19 +1525,19 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
 
       {/* Empty canvas helper (only on Floor 1 or when no lower floor underlay exists) */}
       {blocks.length === 0 && lowerFloorBlocks.length === 0 && (
-        <div className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/85 px-6 py-4 text-center shadow-sm backdrop-blur-xs">
+        <div className="pointer-events-none absolute left-1/2 top-1/2 w-[82%] max-w-xs -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/85 px-4 py-3 text-center shadow-sm backdrop-blur-xs sm:px-6 sm:py-4">
           <div className="text-sm font-semibold text-[var(--text-primary)]">
             {designMode === 'plot' ? 'Your plot is ready' : 'Open Floorplan Canvas'}
           </div>
           <div className="mt-1 text-xs text-[var(--text-muted)]">
-            Click or drag any room block from the left sidebar to place & snap it here.
+            Tap or drag any block from Room Blocks to place &amp; snap it here.
           </div>
         </div>
       )}
 
       {/* Bottom Canvas HUD */}
-      <div className="absolute bottom-4 left-9 right-4 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3.5 py-1.5 text-xs shadow-md backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5 sm:bottom-4 sm:left-9 sm:right-4 sm:gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-2.5 py-1.5 text-[11px] shadow-md backdrop-blur-sm sm:gap-3 sm:px-3.5 sm:text-xs">
           <div>
             <span className="text-[var(--text-muted)]">Floor {activeFloor} Built: </span>
             <span className="font-semibold text-[var(--text-primary)]">{formatArea(floorAreaSqFt, unit)}</span>

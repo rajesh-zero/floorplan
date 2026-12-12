@@ -6,6 +6,7 @@ import {
   FilePlus2,
   FolderOpen,
   Layers,
+  LayoutGrid,
   Magnet,
   Menu,
   Monitor,
@@ -14,6 +15,7 @@ import {
   Ruler,
   Save,
   Settings2,
+  SlidersHorizontal,
   Square,
   Sun,
   Undo2,
@@ -91,6 +93,7 @@ export const DesignerPage: React.FC = () => {
   const [authOpen, setAuthOpen] = useState<boolean>(false);
   const [savedOpen, setSavedOpen] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [mobilePanel, setMobilePanel] = useState<'none' | 'palette' | 'inspector'>('none');
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
@@ -672,40 +675,201 @@ export const DesignerPage: React.FC = () => {
   const selectedBlock = planData.blocks.find((b) => b.id === selectedId) || null;
   const snapPresets = getUnitSnapPresets(unit);
 
+  const plotAndUnitControls = (
+    <>
+      <button
+        type="button"
+        onClick={() => setSetupOpen(true)}
+        className="flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:border-blue-500 hover:text-blue-600"
+        title="Configure Plot or Floorplan Mode"
+      >
+        <Settings2 className="h-3.5 w-3.5" />
+        <span>
+          {designMode === 'plot' && planData.plot
+            ? `Plot ${formatLength(planData.plot.widthFt, unit, false)}×${formatLength(
+                planData.plot.depthFt,
+                unit
+              )}`
+            : 'Open Floorplan'}
+        </span>
+      </button>
+
+      {/* Measurement Standard Switcher */}
+      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] p-0.5">
+        <Ruler className="ml-1.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
+        {(['ft', 'in', 'm'] as MeasurementUnit[]).map((u) => (
+          <button
+            key={u}
+            type="button"
+            onClick={() => handleUnitSwitch(u)}
+            className={`rounded-md px-2 py-0.5 text-xs font-semibold transition ${
+              unit === u
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            {u}
+          </button>
+        ))}
+      </div>
+    </>
+  );
+
+  const canvasToolControls = (
+    <>
+      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-1.5 py-1">
+        <button
+          type="button"
+          onClick={() => {
+            setPlanData((p) => ({ ...p, snapToBlocks: !p.snapToBlocks }));
+            markDirty();
+          }}
+          className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition ${
+            planData.snapToBlocks
+              ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+              : 'text-[var(--text-muted)]'
+          }`}
+          title="Snap edges side-by-side to neighbor blocks"
+        >
+          <Magnet className="h-3.5 w-3.5" /> Snap
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPlanData((p) => ({ ...p, preventOverlap: !p.preventOverlap }));
+            markDirty();
+          }}
+          className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${
+            planData.preventOverlap
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : 'text-[var(--text-muted)]'
+          }`}
+          title="Automatically dock side-by-side without overlapping"
+        >
+          No Overlap
+        </button>
+        <select
+          value={planData.gridStepFt}
+          onChange={(e) => {
+            setPlanData((p) => ({ ...p, gridStepFt: Number(e.target.value) }));
+            markDirty();
+          }}
+          className="rounded bg-transparent px-1 py-0.5 text-xs font-medium text-[var(--text-secondary)] focus:outline-none"
+          title="Grid snap increment"
+        >
+          {snapPresets.map((sp) => (
+            <option key={sp.label} value={sp.stepFt} className="bg-[var(--bg-surface)]">
+              Grid: {sp.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Floor Switcher */}
+      <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-1.5 py-1">
+        <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+        {planData.floors.map((fl) => {
+          const isActive = planData.activeFloor === fl;
+          const canDelete = planData.floors.length > 1;
+          return (
+            <div
+              key={fl}
+              className={`group flex items-center rounded transition ${
+                isActive
+                  ? 'bg-blue-600 text-white'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setPlanData((p) => ({ ...p, activeFloor: fl }));
+                  setSelectedId(null);
+                }}
+                className={`py-0.5 text-xs font-semibold ${canDelete ? 'pl-2 pr-1' : 'px-2'}`}
+              >
+                F{fl}
+              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteFloor(fl)}
+                  title={`Delete Floor ${fl}`}
+                  aria-label={`Delete Floor ${fl}`}
+                  className={`mr-0.5 rounded p-0.5 transition ${
+                    isActive
+                      ? 'text-blue-100 hover:bg-blue-700 hover:text-white'
+                      : 'text-[var(--text-muted)] opacity-60 hover:bg-red-500/15 hover:text-red-500 group-hover:opacity-100'
+                  }`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => {
+            const nextFloor = Math.max(...planData.floors) + 1;
+            commitPlanChange((prev) => ({
+              ...prev,
+              floors: [...prev.floors, nextFloor],
+              activeFloor: nextFloor,
+            }));
+            setSelectedId(null);
+          }}
+          className="rounded px-1.5 py-0.5 text-xs font-semibold text-blue-600 hover:bg-[var(--bg-surface)] dark:text-blue-400"
+          title="Add upper floor"
+        >
+          +
+        </button>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          onClick={handleUndo}
+          disabled={historyPast.length === 0}
+          className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] disabled:opacity-35"
+          title="Undo (Ctrl/Cmd+Z)"
+        >
+          <Undo2 className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleRedo}
+          disabled={historyFuture.length === 0}
+          className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] disabled:opacity-35"
+          title="Redo (Ctrl/Cmd+Shift+Z)"
+        >
+          <Redo2 className="h-4 w-4" />
+        </button>
+      </div>
+    </>
+  );
+
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Top Toolbar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex items-center gap-2">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:h-14 sm:gap-3 sm:px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5 lg:flex-initial">
+          <div className="flex shrink-0 items-center gap-2">
             <img src="/favicon.svg" alt="Floorplan" className="h-7 w-7 rounded-lg" />
             <span className="hidden text-sm font-bold tracking-tight text-[var(--text-primary)] xl:inline">
               Floorplan
             </span>
           </div>
 
-          <span className="h-5 w-px bg-[var(--border-subtle)]" />
-
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => {
-              setTitle(e.target.value);
-              markDirty();
-            }}
-            aria-label="Project title"
-            className="w-32 truncate rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm font-semibold text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-blue-500 focus:bg-[var(--bg-surface-muted)] focus:outline-none sm:w-36"
-          />
-
-          <div ref={menuRef} className="relative">
+          <div ref={menuRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
               aria-expanded={menuOpen}
-              className="flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-blue-400"
+              className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] px-2 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:border-blue-400 sm:gap-1.5 sm:px-3"
             >
               <Menu className="h-3.5 w-3.5" />
-              <span>Menu</span>
+              <span className="hidden sm:inline">Menu</span>
               <ChevronDown className="h-3.5 w-3.5 text-[var(--text-muted)]" />
             </button>
 
@@ -872,181 +1036,30 @@ export const DesignerPage: React.FC = () => {
             className="hidden"
           />
 
-          <button
-            type="button"
-            onClick={() => setSetupOpen(true)}
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--text-secondary)] hover:border-blue-500 hover:text-blue-600"
-            title="Configure Plot or Floorplan Mode"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-            {designMode === 'plot' && planData.plot
-              ? `Plot ${formatLength(planData.plot.widthFt, unit, false)}×${formatLength(
-                  planData.plot.depthFt,
-                  unit
-                )}`
-              : 'Open Floorplan'}
-          </button>
+          <input
+            type="text"
+            value={title}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              markDirty();
+            }}
+            aria-label="Project title"
+            className="min-w-0 flex-1 truncate rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-sm font-semibold text-[var(--text-primary)] hover:border-[var(--border-strong)] focus:border-blue-500 focus:bg-[var(--bg-surface-muted)] focus:outline-none sm:w-36 sm:flex-initial sm:px-2"
+          />
 
-          {/* Measurement Standard Switcher */}
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] p-0.5">
-            <Ruler className="ml-1.5 h-3.5 w-3.5 text-[var(--text-muted)]" />
-            {(['ft', 'in', 'm'] as MeasurementUnit[]).map((u) => (
-              <button
-                key={u}
-                type="button"
-                onClick={() => handleUnitSwitch(u)}
-                className={`rounded-md px-2 py-0.5 text-xs font-semibold transition ${
-                  unit === u
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                }`}
-              >
-                {u}
-              </button>
-            ))}
-          </div>
+          <div className="hidden items-center gap-2 lg:flex">{plotAndUnitControls}</div>
         </div>
 
-        {/* Center Canvas Controls: Snap, Grid, Floors, Undo/Redo */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-1.5 py-1">
-            <button
-              type="button"
-              onClick={() => {
-                setPlanData((p) => ({ ...p, snapToBlocks: !p.snapToBlocks }));
-                markDirty();
-              }}
-              className={`flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium transition ${
-                planData.snapToBlocks
-                  ? 'bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
-                  : 'text-[var(--text-muted)]'
-              }`}
-              title="Snap edges side-by-side to neighbor blocks"
-            >
-              <Magnet className="h-3.5 w-3.5" /> Snap
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPlanData((p) => ({ ...p, preventOverlap: !p.preventOverlap }));
-                markDirty();
-              }}
-              className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${
-                planData.preventOverlap
-                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                  : 'text-[var(--text-muted)]'
-              }`}
-              title="Automatically dock side-by-side without overlapping"
-            >
-              No Overlap
-            </button>
-            <select
-              value={planData.gridStepFt}
-              onChange={(e) => {
-                setPlanData((p) => ({ ...p, gridStepFt: Number(e.target.value) }));
-                markDirty();
-              }}
-              className="rounded bg-transparent px-1 py-0.5 text-xs font-medium text-[var(--text-secondary)] focus:outline-none"
-              title="Grid snap increment"
-            >
-              {snapPresets.map((sp) => (
-                <option key={sp.label} value={sp.stepFt} className="bg-[var(--bg-surface)]">
-                  Grid: {sp.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Floor Switcher */}
-          <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-1.5 py-1">
-            <Layers className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-            {planData.floors.map((fl) => {
-              const isActive = planData.activeFloor === fl;
-              const canDelete = planData.floors.length > 1;
-              return (
-                <div
-                  key={fl}
-                  className={`group flex items-center rounded transition ${
-                    isActive
-                      ? 'bg-blue-600 text-white'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPlanData((p) => ({ ...p, activeFloor: fl }));
-                      setSelectedId(null);
-                    }}
-                    className={`py-0.5 text-xs font-semibold ${canDelete ? 'pl-2 pr-1' : 'px-2'}`}
-                  >
-                    F{fl}
-                  </button>
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => setPendingDeleteFloor(fl)}
-                      title={`Delete Floor ${fl}`}
-                      aria-label={`Delete Floor ${fl}`}
-                      className={`mr-0.5 rounded p-0.5 transition ${
-                        isActive
-                          ? 'text-blue-100 hover:bg-blue-700 hover:text-white'
-                          : 'text-[var(--text-muted)] opacity-60 hover:bg-red-500/15 hover:text-red-500 group-hover:opacity-100'
-                      }`}
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => {
-                const nextFloor = Math.max(...planData.floors) + 1;
-                commitPlanChange((prev) => ({
-                  ...prev,
-                  floors: [...prev.floors, nextFloor],
-                  activeFloor: nextFloor,
-                }));
-                setSelectedId(null);
-              }}
-              className="rounded px-1.5 py-0.5 text-xs font-semibold text-blue-600 hover:bg-[var(--bg-surface)] dark:text-blue-400"
-              title="Add upper floor"
-            >
-              +
-            </button>
-          </div>
-
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={historyPast.length === 0}
-              className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] disabled:opacity-35"
-              title="Undo (Ctrl/Cmd+Z)"
-            >
-              <Undo2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={historyFuture.length === 0}
-              className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] disabled:opacity-35"
-              title="Redo (Ctrl/Cmd+Shift+Z)"
-            >
-              <Redo2 className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+        {/* Center Canvas Controls on Desktop */}
+        <div className="hidden items-center gap-2 lg:flex">{canvasToolControls}</div>
 
         {/* Right Toolbar: 2D/3D Toggle, Save, Account */}
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <div className="flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] p-0.5">
             <button
               type="button"
               onClick={() => setViewMode('2d')}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+              className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 viewMode === '2d'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1059,7 +1072,7 @@ export const DesignerPage: React.FC = () => {
             <button
               type="button"
               onClick={() => setViewMode('3d')}
-              className={`flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+              className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 viewMode === '3d'
                   ? 'bg-blue-600 text-white shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -1075,10 +1088,10 @@ export const DesignerPage: React.FC = () => {
             type="button"
             onClick={() => void handleSave()}
             disabled={saving}
-            className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-60"
+            className="flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-60 sm:gap-1.5 sm:px-3"
           >
             <Save className="h-3.5 w-3.5" />
-            <span>
+            <span className="hidden sm:inline">
               {saving
                 ? 'Saving...'
                 : autoSave && user && planId !== null && dirtyVersion <= savedVersionRef.current
@@ -1090,24 +1103,47 @@ export const DesignerPage: React.FC = () => {
           <button
             type="button"
             onClick={() => setAuthOpen(true)}
-            className="flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)]"
+            className="flex items-center gap-1 rounded-lg border border-[var(--border-strong)] px-2 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] sm:gap-1.5 sm:px-2.5"
           >
             <User className="h-3.5 w-3.5" />
-            <span className="max-w-24 truncate">{user ? user.name : 'Sign In'}</span>
+            <span className="max-w-16 truncate sm:max-w-24">{user ? user.name : 'Sign In'}</span>
           </button>
         </div>
       </header>
 
+      {/* Mobile & Tablet Horizontal Tool Strip */}
+      <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 lg:hidden">
+        {plotAndUnitControls}
+        {canvasToolControls}
+      </div>
+
       {/* Main Workspace */}
-      <main className="flex min-h-0 flex-1 overflow-hidden">
-        <BlockPalette
-          unit={unit}
-          selectedStairVariant={selectedStairVariant}
-          selectedWallThickness={selectedWallThickness}
-          onSelectStairVariant={setSelectedStairVariant}
-          onSelectWallThickness={setSelectedWallThickness}
-          onAddBlock={handleAddBlock}
-        />
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Blocks Drawer (Slide-over on mobile/tablet, static sidebar on desktop) */}
+        {mobilePanel === 'palette' && (
+          <div
+            className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setMobilePanel('none')}
+          />
+        )}
+        <div
+          className={`fixed inset-y-0 left-0 z-50 w-[85vw] max-w-xs transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
+            mobilePanel === 'palette' ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          <BlockPalette
+            unit={unit}
+            selectedStairVariant={selectedStairVariant}
+            selectedWallThickness={selectedWallThickness}
+            onSelectStairVariant={setSelectedStairVariant}
+            onSelectWallThickness={setSelectedWallThickness}
+            onAddBlock={(type, options) => {
+              handleAddBlock(type, options);
+              setMobilePanel('none');
+            }}
+            onCloseDrawer={() => setMobilePanel('none')}
+          />
+        </div>
 
         {viewMode === '2d' ? (
           <FloorCanvas
@@ -1145,25 +1181,86 @@ export const DesignerPage: React.FC = () => {
           />
         )}
 
-        <BlockInspector
-          unit={unit}
-          designMode={designMode}
-          plot={planData.plot}
-          floors={planData.floors}
-          activeFloor={planData.activeFloor}
-          floorHeightsFt={planData.floorHeightsFt || {}}
-          blocks={planData.blocks}
-          selectedBlock={selectedBlock}
-          onSelectBlock={setSelectedId}
-          onUpdateBlock={handleUpdateBlock}
-          onDuplicateBlock={handleDuplicateBlock}
-          onDeleteBlock={handleDeleteBlock}
-          onToggleLockAllFloor={handleToggleLockAllFloor}
-          onUpdateFloorHeight={handleUpdateFloorHeight}
-          onSendBlockToFloor={handleSendBlockToFloor}
-          onOpenPlotSettings={() => setSetupOpen(true)}
-        />
+        {/* Quick-edit floating pill on mobile when a block is selected */}
+        {selectedBlock && mobilePanel === 'none' && (
+          <button
+            type="button"
+            onClick={() => setMobilePanel('inspector')}
+            className="fixed bottom-16 right-3 z-30 flex items-center gap-1.5 rounded-full bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg hover:bg-blue-700 lg:hidden"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span className="max-w-36 truncate">Edit {selectedBlock.label}</span>
+          </button>
+        )}
+
+        {/* Right Properties Drawer (Slide-over on mobile/tablet, static sidebar on desktop) */}
+        {mobilePanel === 'inspector' && (
+          <div
+            className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setMobilePanel('none')}
+          />
+        )}
+        <div
+          className={`fixed inset-y-0 right-0 z-50 w-[88vw] max-w-sm transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
+            mobilePanel === 'inspector' ? 'translate-x-0' : 'translate-x-full'
+          }`}
+        >
+          <BlockInspector
+            unit={unit}
+            designMode={designMode}
+            plot={planData.plot}
+            floors={planData.floors}
+            activeFloor={planData.activeFloor}
+            floorHeightsFt={planData.floorHeightsFt || {}}
+            blocks={planData.blocks}
+            selectedBlock={selectedBlock}
+            onSelectBlock={setSelectedId}
+            onUpdateBlock={handleUpdateBlock}
+            onDuplicateBlock={handleDuplicateBlock}
+            onDeleteBlock={handleDeleteBlock}
+            onToggleLockAllFloor={handleToggleLockAllFloor}
+            onUpdateFloorHeight={handleUpdateFloorHeight}
+            onSendBlockToFloor={handleSendBlockToFloor}
+            onOpenPlotSettings={() => {
+              setSetupOpen(true);
+              setMobilePanel('none');
+            }}
+            onCloseDrawer={() => setMobilePanel('none')}
+          />
+        </div>
       </main>
+
+      {/* Mobile Bottom Dock */}
+      <nav className="grid shrink-0 grid-cols-2 gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePanel((p) => (p === 'palette' ? 'none' : 'palette'))}
+          className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+            mobilePanel === 'palette'
+              ? 'border-blue-500 bg-blue-600 text-white'
+              : 'border-[var(--border-strong)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
+          }`}
+        >
+          <LayoutGrid className="h-4 w-4" />
+          <span>Add Blocks</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePanel((p) => (p === 'inspector' ? 'none' : 'inspector'))}
+          className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+            mobilePanel === 'inspector'
+              ? 'border-blue-500 bg-blue-600 text-white'
+              : selectedBlock
+                ? 'border-blue-500/60 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                : 'border-[var(--border-strong)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
+          }`}
+        >
+          <SlidersHorizontal className="h-4 w-4" />
+          <span className="truncate">
+            {selectedBlock ? `Properties: ${selectedBlock.label}` : 'Plan & Properties'}
+          </span>
+        </button>
+      </nav>
 
       {/* Toast Notification */}
       {toast && (

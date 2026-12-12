@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeftRight, Copy, DoorOpen, Layers, Lock, PanelTop, Plus, RotateCw, Trash2, Unlock } from 'lucide-react';
+import { ArrowLeftRight, Copy, DoorOpen, Layers, Lock, PanelTop, Plus, RotateCw, Trash2, Unlock, X } from 'lucide-react';
 import type {
   BlockDoorConfig,
   BlockWindowConfig,
@@ -45,6 +45,7 @@ interface BlockInspectorProps {
   onUpdateFloorHeight: (floor: number, heightFt: number) => void;
   onSendBlockToFloor: (id: string, targetFloor: number, mode: 'move' | 'copy') => void;
   onOpenPlotSettings: () => void;
+  onCloseDrawer?: () => void;
 }
 
 export const BlockInspector: React.FC<BlockInspectorProps> = ({
@@ -64,6 +65,7 @@ export const BlockInspector: React.FC<BlockInspectorProps> = ({
   onUpdateFloorHeight,
   onSendBlockToFloor,
   onOpenPlotSettings,
+  onCloseDrawer,
 }) => {
   const [floorTransferMode, setFloorTransferMode] = useState<'move' | 'copy'>('move');
   const defaultFloorHeightFt = floorHeightsFt[activeFloor] || 10;
@@ -77,11 +79,23 @@ export const BlockInspector: React.FC<BlockInspectorProps> = ({
 
   if (!selectedBlock) {
     return (
-      <aside className="blueprint-scroll flex h-full w-80 shrink-0 flex-col overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+      <aside className="blueprint-scroll flex h-full w-full flex-col overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-80 lg:shrink-0">
         <div className="border-b border-[var(--border-subtle)] px-4 py-3">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
-            Plan Overview
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+              Plan Overview
+            </h2>
+            {onCloseDrawer && (
+              <button
+                type="button"
+                onClick={onCloseDrawer}
+                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface-muted)] lg:hidden"
+                aria-label="Close inspector drawer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
             Select any block on the canvas to edit exact dimensions, rotation, or stair layout.
           </p>
@@ -279,7 +293,7 @@ export const BlockInspector: React.FC<BlockInspectorProps> = ({
   };
 
   return (
-    <aside className="blueprint-scroll flex h-full w-80 shrink-0 flex-col overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+    <aside className="blueprint-scroll flex h-full w-full flex-col overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] lg:w-80 lg:shrink-0">
       <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2">
           <span className="h-3 w-3 rounded-full" style={{ backgroundColor: tpl.badgeColor }} />
@@ -318,6 +332,16 @@ export const BlockInspector: React.FC<BlockInspectorProps> = ({
           >
             <Trash2 className="h-4 w-4" />
           </button>
+          {onCloseDrawer && (
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              className="ml-0.5 rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface-muted)] lg:hidden"
+              aria-label="Close block properties"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
 
