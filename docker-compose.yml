@@ -1,0 +1,23 @@
+services:
+  mysql:
+    image: mysql:8.4
+    container_name: floor_designer_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: floor_designer
+      MYSQL_USER: floor_user
+      MYSQL_PASSWORD: floor_dev_pass_2026
+      MYSQL_ROOT_PASSWORD: floor_root_pass_2026
+    ports:
+      - "3306:3306"
+    volumes:
+      - floor_designer_mysql_data:/var/lib/mysql
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ufloor_user", "-pfloor_dev_pass_2026"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  floor_designer_mysql_data:

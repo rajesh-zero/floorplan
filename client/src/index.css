@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-app: #f1f5f9;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #f8fafc;
+  --bg-canvas: #f8fafc;
+  --grid-minor: rgba(148, 163, 184, 0.22);
+  --grid-major: rgba(100, 116, 139, 0.35);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --accent-primary: #2563eb;
+  --accent-hover: #1d4ed8;
+}
+
+.dark {
+  --bg-app: #090d16;
+  --bg-surface: #111827;
+  --bg-surface-muted: #1e293b;
+  --bg-canvas: #0b1120;
+  --grid-minor: rgba(51, 65, 85, 0.45);
+  --grid-major: rgba(71, 85, 105, 0.68);
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --border-subtle: #1e293b;
+  --border-strong: #334155;
+  --accent-primary: #3b82f6;
+  --accent-hover: #60a5fa;
+}
+
+html,
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  -webkit-text-size-adjust: 100%;
+  overflow-x: clip;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+main {
+  overflow-x: clip;
+}
+
+svg {
+  overflow: hidden;
+}
+
+@media (max-width: 767px) {
+  .input-field,
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+.blueprint-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.blueprint-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
+}

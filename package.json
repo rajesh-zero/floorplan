@@ -1,0 +1,29 @@
+{
+  "name": "floor-designer",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Block-based architectural floor plan and plot designer",
+  "type": "module",
+  "main": "server/src/server.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server/src/server.js",
+    "dev": "node --watch server/src/server.js",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client install --include=dev && npm --prefix client run build",
+    "test": "node --test server/tests/*.test.js",
+    "check": "npm --prefix client run typecheck && npm test"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.12.0"
+  }
+}
