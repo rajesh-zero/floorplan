@@ -1,17 +1,45 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Layers, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, Footprints, Gamepad2, Layers, RotateCcw, Wind, X } from 'lucide-react';
 import * as THREE from 'three';
-import type { BlockWindowConfig, DesignMode, FloorBlock, MeasurementUnit, PlotConfig } from '../types/floor';
+import type {
+  BlockDoorConfig,
+  BlockWindowConfig,
+  DesignMode,
+  DoorWall,
+  FloorBlock,
+  MeasurementUnit,
+  PlotConfig,
+} from '../types/floor';
 import {
   TEMPLATE_BY_TYPE,
+  getBlockDoors,
   getBlockWindows,
   isCarBlock,
   isDecorBlock,
+  isGateBlock,
   isNonAreaOverlayBlock,
   isPersonBlock,
   isTwoWheelerBlock,
 } from '../utils/blocks';
+import {
+  getBlockPrimaryLabelRect,
+  getBlockWorldParts,
+  getUnionBoundaryLoops,
+} from '../utils/mergeGeometry';
 import { fromFeet, roundForUnit, toFeet } from '../utils/units';
+import {
+  buildWalkableWorld,
+  getCutoutsForEdgeSegment,
+  getGroundElevationAt,
+  getStaircaseRailings,
+  getVoidIntervalsForEdge,
+  getWallCutouts,
+  resolveCircleWallCollisions,
+  type CutoutInterval,
+  type FloorPad,
+  type StairRamp,
+  type WallSegment2D,
+} from '../utils/walkthroughPhysics';
 
 interface Floor3DViewProps {
   designMode: DesignMode;
@@ -25,6 +53,7 @@ interface Floor3DViewProps {
   isDark: boolean;
   onSelectBlock: (id: string | null) => void;
   onUpdateFloorHeight: (floor: number, heightFt: number) => void;
+  onPlayModeChange?: (isPlay: boolean) => void;
 }
 
 const DEFAULT_FLOOR_HEIGHT_FT = 10;
@@ -44,6 +73,9 @@ function getBlockElevationHeightFt(
   if (block.type === 'garden' || block.type === 'open_to_sky') return 0.4;
   if (block.type === 'porch') return 0.8;
   if (block.type === 'entry_veranda') return 0;
+  if (block.type === 'grill_wall') return 6.0;
+  if (block.type === 'gate_double' || block.type === 'gate_sliding') return 6.5;
+  if (block.type === 'gate_wicket') return 6.0;
   if (block.type === 'car_hatchback') return 5.0;
   if (block.type === 'car_sedan') return 4.9;
   if (block.type === 'car_suv') return 6.1;
@@ -62,6 +94,7 @@ function getBlockElevationHeightFt(
   if (block.type === 'decor_grass') return 0.9;
   if (block.type === 'decor_plant') return 3.2;
   if (block.type === 'decor_flowers') return 1.5;
+  if (block.type === 'decor_nameplate') return 1.0;
   if (block.type === 'double_height_hall') {
     const idx = floors.indexOf(floor);
     const nextFloor = idx >= 0 && idx + 1 < floors.length ? floors[idx + 1] : null;
@@ -97,6 +130,100 @@ function createLabelTexture(text: string, subText: string, isDark: boolean): THR
   return tex;
 }
 
+function addMetalRailingSegment3D(params: {
+  parent: THREE.Object3D;
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
+  railHeightFt?: number;
+  metalMat: THREE.Material;
+  pickables?: THREE.Object3D[];
+  blockId?: string;
+}) {
+  const { parent, x1, y1, z1, x2, y2, z2, railHeightFt = 3.0, metalMat, pickables, blockId } = params;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const dz = z2 - z1;
+  const horizLen = Math.hypot(dx, dz);
+  const segLen3D = Math.hypot(dx, dy, dz);
+  if (segLen3D < 0.2) return;
+
+  const dirVec = new THREE.Vector3(dx, dy, dz).normalize();
+  const railQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), dirVec);
+
+  const registerPart = (mesh: THREE.Mesh) => {
+    if (blockId) mesh.userData = { blockId };
+    parent.add(mesh);
+    if (pickables) pickables.push(mesh);
+  };
+
+  // Top handrail bar
+  const topBar = new THREE.Mesh(new THREE.BoxGeometry(segLen3D + 0.08, 0.09, 0.09), metalMat);
+  topBar.position.set((x1 + x2) / 2, (y1 + y2) / 2 + railHeightFt, (z1 + z2) / 2);
+  topBar.quaternion.copy(railQuat);
+  registerPart(topBar);
+
+  // Mid rail bar
+  const midBar = new THREE.Mesh(new THREE.BoxGeometry(segLen3D + 0.04, 0.055, 0.055), metalMat);
+  midBar.position.set((x1 + x2) / 2, (y1 + y2) / 2 + railHeightFt * 0.52, (z1 + z2) / 2);
+  midBar.quaternion.copy(railQuat);
+  registerPart(midBar);
+
+  // End newel posts
+  const postGeo = new THREE.BoxGeometry(0.1, railHeightFt + 0.06, 0.1);
+  for (const t of [0, 1]) {
+    const post = new THREE.Mesh(postGeo, metalMat);
+    post.position.set(x1 + dx * t, y1 + dy * t + railHeightFt / 2, z1 + dz * t);
+    registerPart(post);
+  }
+
+  // Vertical balusters
+  const balusterCount = Math.max(1, Math.floor(horizLen / 0.65));
+  if (balusterCount > 1) {
+    const balGeo = new THREE.BoxGeometry(0.055, railHeightFt, 0.055);
+    for (let bi = 1; bi < balusterCount; bi++) {
+      const t = bi / balusterCount;
+      const bal = new THREE.Mesh(balGeo, metalMat);
+      bal.position.set(x1 + dx * t, y1 + dy * t + railHeightFt / 2, z1 + dz * t);
+      registerPart(bal);
+    }
+  }
+}
+
+function hasExistingRailingAlongEdge(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  sameFloorBlocks: FloorBlock[]
+): boolean {
+  const edgeLen = Math.hypot(x2 - x1, z2 - z1);
+  if (edgeLen < 0.25) return false;
+  const isHoriz = Math.abs(z2 - z1) < 1e-3;
+  const edgeCoord = isHoriz ? z1 : x1;
+  const eMin = isHoriz ? Math.min(x1, x2) : Math.min(z1, z2);
+  const eMax = isHoriz ? Math.max(x1, x2) : Math.max(z1, z2);
+
+  for (const peer of sameFloorBlocks) {
+    if (peer.type !== 'grill_wall' && peer.type !== 'boundary_wall') continue;
+    for (const part of getBlockWorldParts(peer)) {
+      if (isHoriz) {
+        if (part.yFt - 0.65 > edgeCoord || part.yFt + part.depthFt + 0.65 < edgeCoord) continue;
+        const overlap = Math.min(eMax, part.xFt + part.widthFt) - Math.max(eMin, part.xFt);
+        if (overlap >= Math.min(1.0, edgeLen * 0.4)) return true;
+      } else {
+        if (part.xFt - 0.65 > edgeCoord || part.xFt + part.widthFt + 0.65 < edgeCoord) continue;
+        const overlap = Math.min(eMax, part.yFt + part.depthFt) - Math.max(eMin, part.yFt);
+        if (overlap >= Math.min(1.0, edgeLen * 0.4)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function addStaircaseSteps3D(params: {
   worldGroup: THREE.Group;
   pickables: THREE.Object3D[];
@@ -106,8 +233,23 @@ function addStaircaseSteps3D(params: {
   stepColor: THREE.Color;
   edgeColor: THREE.Color;
   isOpaque: boolean;
+  isSelected?: boolean;
+  isDark?: boolean;
+  allBlocks?: FloorBlock[];
 }) {
-  const { worldGroup, pickables, block, baseY, heightFt, stepColor, edgeColor, isOpaque } = params;
+  const {
+    worldGroup,
+    pickables,
+    block,
+    baseY,
+    heightFt,
+    stepColor,
+    edgeColor,
+    isOpaque,
+    isSelected,
+    isDark,
+    allBlocks = [],
+  } = params;
   if (heightFt <= 0.2) return;
 
   const rot = block.rotation || 0;
@@ -227,6 +369,28 @@ function addStaircaseSteps3D(params: {
   }
 
   worldGroup.add(group);
+
+  // Metal stair railings along all open sides and inner drops (matches walkthrough collision guardrails)
+  const railMat = new THREE.MeshLambertMaterial({
+    color: isSelected ? 0x1d4ed8 : isDark ? 0x94a3b8 : 0x334155,
+  });
+  const railGroup = new THREE.Group();
+  for (const r of getStaircaseRailings(block, baseY, heightFt, false, allBlocks)) {
+    addMetalRailingSegment3D({
+      parent: railGroup,
+      x1: r.x1,
+      y1: r.y1,
+      z1: r.z1,
+      x2: r.x2,
+      y2: r.y2,
+      z2: r.z2,
+      railHeightFt: 3.0,
+      metalMat: railMat,
+      pickables,
+      blockId: block.id,
+    });
+  }
+  worldGroup.add(railGroup);
 }
 
 
@@ -237,8 +401,9 @@ function addShopShutter3D(params: {
   baseY: number;
   heightFt: number;
   accentColor: THREE.Color;
+  isPlayMode?: boolean;
 }) {
-  const { worldGroup, pickables, block, baseY, heightFt, accentColor } = params;
+  const { worldGroup, pickables, block, baseY, heightFt, accentColor, isPlayMode } = params;
   if (heightFt < 2) return;
 
   const rot = block.rotation || 0;
@@ -247,7 +412,9 @@ function addShopShutter3D(params: {
   const localD = isOddRot ? block.widthFt : block.depthFt;
 
   const shutterW = Math.max(2, localW * 0.84);
-  const shutterH = Math.min(heightFt * 0.82, Math.max(2, heightFt - 1.2));
+  const fullShutterH = Math.min(heightFt * 0.82, Math.max(2, heightFt - 1.2));
+  const shutterH = isPlayMode ? Math.min(1.1, fullShutterH * 0.16) : fullShutterH;
+  const curtainBottomY = isPlayMode ? fullShutterH - shutterH : 0;
   const hoodH = Math.min(0.85, Math.max(0.45, heightFt * 0.08));
   const frontZ = localD / 2 + 0.03;
 
@@ -263,7 +430,7 @@ function addShopShutter3D(params: {
     opacity: 0.78,
   });
   const curtain = new THREE.Mesh(curtainGeo, curtainMat);
-  curtain.position.set(0, shutterH / 2, frontZ);
+  curtain.position.set(0, curtainBottomY + shutterH / 2, frontZ);
   curtain.userData = { blockId: block.id };
   group.add(curtain);
   pickables.push(curtain);
@@ -276,18 +443,18 @@ function addShopShutter3D(params: {
     opacity: 0.9,
   });
   const hood = new THREE.Mesh(hoodGeo, hoodMat);
-  hood.position.set(0, shutterH + hoodH / 2, frontZ + 0.08);
+  hood.position.set(0, fullShutterH + hoodH / 2, frontZ + 0.08);
   hood.userData = { blockId: block.id };
   group.add(hood);
   pickables.push(hood);
 
   // Horizontal ribbed shutter slats (single LineSegments draw call)
-  const slatCount = Math.max(5, Math.min(10, Math.round(shutterH / 1.0)));
+  const slatCount = Math.max(2, Math.min(10, Math.round(shutterH / 1.0)));
   const positions: number[] = [];
   const halfW = shutterW / 2;
   const slatZ = frontZ + 0.08;
   for (let i = 1; i < slatCount; i++) {
-    const sy = (i / slatCount) * shutterH;
+    const sy = curtainBottomY + (i / slatCount) * shutterH;
     positions.push(-halfW, sy, slatZ, halfW, sy, slatZ);
   }
   const slatGeo = new THREE.BufferGeometry();
@@ -311,12 +478,21 @@ function addBlockDoor3D(params: {
   worldGroup: THREE.Group;
   pickables: THREE.Object3D[];
   block: FloorBlock;
+  door: BlockDoorConfig;
+  doorIdx: number;
   baseY: number;
   blockHeightFt: number;
+  forceOpen?: boolean;
 }) {
-  const { worldGroup, pickables, block, baseY, blockHeightFt } = params;
-  const door = block.door;
-  if (!door?.enabled) return;
+  const { worldGroup, pickables, block, door, doorIdx, baseY, blockHeightFt, forceOpen } = params;
+  if (!door.enabled || door.type === 'opening') return;
+  const isOpenDoor = Boolean(door.isOpen || forceOpen);
+  const doorInteractData = {
+    blockId: block.id,
+    interactKind: 'door' as const,
+    interactKey: `${block.id}::door::${door.id || doorIdx}`,
+    interactOpen: isOpenDoor,
+  };
 
   const isHorizWall = door.wall === 'top' || door.wall === 'bottom';
   const wallLenFt = isHorizWall ? block.widthFt : block.depthFt;
@@ -356,69 +532,101 @@ function addBlockDoor3D(params: {
   const jambGeo = new THREE.BoxGeometry(frameT, doorH, panelD + 0.08);
   const leftJamb = new THREE.Mesh(jambGeo, frameMat);
   leftJamb.position.set(-doorW / 2 + frameT / 2, doorH / 2, 0);
+  leftJamb.userData = doorInteractData;
   group.add(leftJamb);
+  pickables.push(leftJamb);
 
   const rightJamb = new THREE.Mesh(jambGeo, frameMat);
   rightJamb.position.set(doorW / 2 - frameT / 2, doorH / 2, 0);
+  rightJamb.userData = doorInteractData;
   group.add(rightJamb);
+  pickables.push(rightJamb);
 
   const lintelGeo = new THREE.BoxGeometry(doorW, frameT, panelD + 0.08);
   const lintel = new THREE.Mesh(lintelGeo, frameMat);
   lintel.position.set(0, doorH - frameT / 2, 0);
+  lintel.userData = doorInteractData;
   group.add(lintel);
+  pickables.push(lintel);
 
   const innerW = Math.max(0.4, doorW - frameT * 2);
   const innerH = Math.max(0.4, doorH - frameT);
+  const outwardSign = door.wall === 'top' || door.wall === 'left' ? -1 : 1;
 
   if (door.type === 'single') {
     const leafGeo = new THREE.BoxGeometry(innerW, innerH, panelD);
+    const hinge = new THREE.Group();
+    hinge.position.set(-innerW / 2, innerH / 2, 0);
+    if (isOpenDoor) {
+      hinge.rotation.y = -outwardSign * 1.32;
+    }
+
     const leaf = new THREE.Mesh(leafGeo, leafMat);
-    leaf.position.set(0, innerH / 2, 0);
-    leaf.userData = { blockId: block.id };
-    group.add(leaf);
+    leaf.position.set(innerW / 2, 0, 0);
+    leaf.userData = doorInteractData;
+    hinge.add(leaf);
     pickables.push(leaf);
 
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(leafGeo), edgeMat);
     edges.position.copy(leaf.position);
-    group.add(edges);
+    hinge.add(edges);
 
     const knobGeo = new THREE.BoxGeometry(0.14, 0.35, panelD + 0.12);
     const knob = new THREE.Mesh(knobGeo, handleMat);
-    knob.position.set(innerW / 2 - 0.25, innerH * 0.48, 0);
-    group.add(knob);
+    knob.position.set(innerW - 0.25, -innerH * 0.02, 0);
+    knob.userData = doorInteractData;
+    hinge.add(knob);
+    pickables.push(knob);
+    group.add(hinge);
   } else {
     const gap = 0.06;
     const leafW = Math.max(0.2, (innerW - gap) / 2);
     const leafGeo = new THREE.BoxGeometry(leafW, innerH, panelD);
 
+    const hingeL = new THREE.Group();
+    hingeL.position.set(-innerW / 2, innerH / 2, 0);
+    if (isOpenDoor) {
+      hingeL.rotation.y = -outwardSign * 1.32;
+    }
     const leftLeaf = new THREE.Mesh(leafGeo, leafMat);
-    leftLeaf.position.set(-leafW / 2 - gap / 2, innerH / 2, 0);
-    leftLeaf.userData = { blockId: block.id };
-    group.add(leftLeaf);
+    leftLeaf.position.set(leafW / 2, 0, 0);
+    leftLeaf.userData = doorInteractData;
+    hingeL.add(leftLeaf);
     pickables.push(leftLeaf);
-
-    const rightLeaf = new THREE.Mesh(leafGeo, leafMat);
-    rightLeaf.position.set(leafW / 2 + gap / 2, innerH / 2, 0);
-    rightLeaf.userData = { blockId: block.id };
-    group.add(rightLeaf);
-    pickables.push(rightLeaf);
 
     const leftEdges = new THREE.LineSegments(new THREE.EdgesGeometry(leafGeo), edgeMat);
     leftEdges.position.copy(leftLeaf.position);
-    group.add(leftEdges);
-
-    const rightEdges = new THREE.LineSegments(new THREE.EdgesGeometry(leafGeo), edgeMat);
-    rightEdges.position.copy(rightLeaf.position);
-    group.add(rightEdges);
+    hingeL.add(leftEdges);
 
     const knobGeo = new THREE.BoxGeometry(0.12, 0.35, panelD + 0.12);
     const knobL = new THREE.Mesh(knobGeo, handleMat);
-    knobL.position.set(-gap / 2 - 0.18, innerH * 0.48, 0);
-    group.add(knobL);
+    knobL.position.set(leafW - 0.18, -innerH * 0.02, 0);
+    knobL.userData = doorInteractData;
+    hingeL.add(knobL);
+    pickables.push(knobL);
+    group.add(hingeL);
+
+    const hingeR = new THREE.Group();
+    hingeR.position.set(innerW / 2, innerH / 2, 0);
+    if (isOpenDoor) {
+      hingeR.rotation.y = outwardSign * 1.32;
+    }
+    const rightLeaf = new THREE.Mesh(leafGeo, leafMat);
+    rightLeaf.position.set(-leafW / 2, 0, 0);
+    rightLeaf.userData = doorInteractData;
+    hingeR.add(rightLeaf);
+    pickables.push(rightLeaf);
+
+    const rightEdges = new THREE.LineSegments(new THREE.EdgesGeometry(leafGeo), edgeMat);
+    rightEdges.position.copy(rightLeaf.position);
+    hingeR.add(rightEdges);
 
     const knobR = new THREE.Mesh(knobGeo, handleMat);
-    knobR.position.set(gap / 2 + 0.18, innerH * 0.48, 0);
-    group.add(knobR);
+    knobR.position.set(-leafW + 0.18, -innerH * 0.02, 0);
+    knobR.userData = doorInteractData;
+    hingeR.add(knobR);
+    pickables.push(knobR);
+    group.add(hingeR);
   }
 
   worldGroup.add(group);
@@ -430,11 +638,18 @@ function addBlockWindow3D(params: {
   pickables: THREE.Object3D[];
   block: FloorBlock;
   win: BlockWindowConfig;
+  winIdx: number;
   baseY: number;
   blockHeightFt: number;
 }) {
-  const { worldGroup, pickables, block, win, baseY, blockHeightFt } = params;
+  const { worldGroup, pickables, block, win, winIdx, baseY, blockHeightFt } = params;
   if (!win.enabled) return;
+  const winInteractData = {
+    blockId: block.id,
+    interactKind: 'window' as const,
+    interactKey: `${block.id}::win::${win.id || winIdx}`,
+    interactOpen: Boolean(win.isOpen),
+  };
 
   const isHorizWall = win.wall === 'top' || win.wall === 'bottom';
   const wallLenFt = isHorizWall ? block.widthFt : block.depthFt;
@@ -475,42 +690,95 @@ function addBlockWindow3D(params: {
   const vGeo = new THREE.BoxGeometry(frameT, winH, panelD + 0.08);
   const leftBar = new THREE.Mesh(vGeo, frameMat);
   leftBar.position.set(-winW / 2 + frameT / 2, winH / 2, 0);
+  leftBar.userData = winInteractData;
   group.add(leftBar);
+  pickables.push(leftBar);
 
   const rightBar = new THREE.Mesh(vGeo, frameMat);
   rightBar.position.set(winW / 2 - frameT / 2, winH / 2, 0);
+  rightBar.userData = winInteractData;
   group.add(rightBar);
+  pickables.push(rightBar);
 
   const hGeo = new THREE.BoxGeometry(winW, frameT, panelD + 0.12);
   const sillBar = new THREE.Mesh(hGeo, frameMat);
   sillBar.position.set(0, frameT / 2, 0);
+  sillBar.userData = winInteractData;
   group.add(sillBar);
+  pickables.push(sillBar);
 
   const topBar = new THREE.Mesh(hGeo, frameMat);
   topBar.position.set(0, winH - frameT / 2, 0);
+  topBar.userData = winInteractData;
   group.add(topBar);
+  pickables.push(topBar);
 
   const innerW = Math.max(0.4, winW - frameT * 2);
   const innerH = Math.max(0.3, winH - frameT * 2);
+  const outwardSign = win.wall === 'top' || win.wall === 'left' ? -1 : 1;
 
-  // Translucent sky-blue glass pane
-  const glassGeo = new THREE.BoxGeometry(innerW, innerH, panelD * 0.65);
-  const glass = new THREE.Mesh(glassGeo, glassMat);
-  glass.position.set(0, winH / 2, 0);
-  glass.userData = { blockId: block.id };
-  group.add(glass);
-  pickables.push(glass);
+  if (win.isOpen) {
+    const sashFrameMat = new THREE.MeshLambertMaterial({ color: 0x0284c7 });
+    const addOpenSash = (hingeX: number, dirX: 1 | -1, leafW: number) => {
+      const hinge = new THREE.Group();
+      hinge.position.set(hingeX, winH / 2, 0);
+      hinge.rotation.y = dirX * -outwardSign * 1.15;
 
-  const glassEdges = new THREE.LineSegments(new THREE.EdgesGeometry(glassGeo), edgeMat);
-  glassEdges.position.copy(glass.position);
-  group.add(glassEdges);
+      const leafGeo = new THREE.BoxGeometry(leafW, innerH, 0.08);
+      const leafGlass = new THREE.Mesh(leafGeo, glassMat);
+      leafGlass.position.set((dirX * leafW) / 2, 0, 0);
+      leafGlass.userData = winInteractData;
+      hinge.add(leafGlass);
+      pickables.push(leafGlass);
 
-  // Center vertical mullion for Split window
-  if (win.type === 'split') {
-    const mullionGeo = new THREE.BoxGeometry(0.12, innerH, panelD + 0.08);
-    const mullion = new THREE.Mesh(mullionGeo, frameMat);
-    mullion.position.set(0, winH / 2, 0);
-    group.add(mullion);
+      const leafEdges = new THREE.LineSegments(new THREE.EdgesGeometry(leafGeo), edgeMat);
+      leafEdges.position.copy(leafGlass.position);
+      hinge.add(leafEdges);
+
+      const railGeo = new THREE.BoxGeometry(leafW, 0.09, 0.11);
+      const topR = new THREE.Mesh(railGeo, sashFrameMat);
+      topR.position.set((dirX * leafW) / 2, innerH / 2 - 0.045, 0);
+      topR.userData = winInteractData;
+      hinge.add(topR);
+      pickables.push(topR);
+      const botR = new THREE.Mesh(railGeo, sashFrameMat);
+      botR.position.set((dirX * leafW) / 2, -innerH / 2 + 0.045, 0);
+      botR.userData = winInteractData;
+      hinge.add(botR);
+      pickables.push(botR);
+
+      group.add(hinge);
+    };
+
+    if (win.type === 'split') {
+      const leafW = Math.max(0.25, innerW / 2 - 0.04);
+      addOpenSash(-innerW / 2, 1, leafW);
+      addOpenSash(innerW / 2, -1, leafW);
+    } else {
+      addOpenSash(-innerW / 2, 1, innerW);
+    }
+  } else {
+    // Closed translucent sky-blue glass pane
+    const glassGeo = new THREE.BoxGeometry(innerW, innerH, panelD * 0.65);
+    const glass = new THREE.Mesh(glassGeo, glassMat);
+    glass.position.set(0, winH / 2, 0);
+    glass.userData = winInteractData;
+    group.add(glass);
+    pickables.push(glass);
+
+    const glassEdges = new THREE.LineSegments(new THREE.EdgesGeometry(glassGeo), edgeMat);
+    glassEdges.position.copy(glass.position);
+    group.add(glassEdges);
+
+    // Center vertical mullion for Split window
+    if (win.type === 'split') {
+      const mullionGeo = new THREE.BoxGeometry(0.12, innerH, panelD + 0.08);
+      const mullion = new THREE.Mesh(mullionGeo, frameMat);
+      mullion.position.set(0, winH / 2, 0);
+      mullion.userData = winInteractData;
+      group.add(mullion);
+      pickables.push(mullion);
+    }
   }
 
   worldGroup.add(group);
@@ -1054,6 +1322,70 @@ function addTwoWheeler3D(params: {
   worldGroup.add(group);
 }
 
+function createNamePlateTexture(text: string, plateColorHex?: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const bgHex = plateColorHex || '#0f172a';
+    const isLightPlate = bgHex.toLowerCase() === '#f8fafc';
+    ctx.fillStyle = bgHex;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Brushed brass / bronze inner border
+    ctx.strokeStyle = isLightPlate ? '#b45309' : '#fbbf24';
+    ctx.lineWidth = 10;
+    ctx.strokeRect(16, 16, canvas.width - 32, canvas.height - 32);
+
+    ctx.strokeStyle = isLightPlate ? 'rgba(180, 83, 9, 0.35)' : 'rgba(251, 191, 36, 0.4)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(28, 28, canvas.width - 56, canvas.height - 56);
+
+    const raw = (text || 'NAME PLATE').trim();
+    const lines = raw
+      .split('|')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 2);
+    const displayLines = lines.length > 0 ? lines : ['NAME PLATE'];
+
+    ctx.fillStyle = isLightPlate ? '#0f172a' : '#fef3c7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    if (displayLines.length === 1) {
+      let fontSize = 54;
+      ctx.font = `700 ${fontSize}px Georgia, "Times New Roman", serif`;
+      while (fontSize > 22 && ctx.measureText(displayLines[0]).width > canvas.width - 84) {
+        fontSize -= 2;
+        ctx.font = `700 ${fontSize}px Georgia, "Times New Roman", serif`;
+      }
+      ctx.fillText(displayLines[0], canvas.width / 2, canvas.height / 2);
+    } else {
+      let fs1 = 46;
+      ctx.font = `700 ${fs1}px Georgia, "Times New Roman", serif`;
+      while (fs1 > 20 && ctx.measureText(displayLines[0]).width > canvas.width - 84) {
+        fs1 -= 2;
+        ctx.font = `700 ${fs1}px Georgia, "Times New Roman", serif`;
+      }
+      ctx.fillText(displayLines[0], canvas.width / 2, canvas.height * 0.38);
+
+      let fs2 = 34;
+      ctx.font = `600 ${fs2}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+      while (fs2 > 18 && ctx.measureText(displayLines[1]).width > canvas.width - 84) {
+        fs2 -= 2;
+        ctx.font = `600 ${fs2}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+      }
+      ctx.fillStyle = isLightPlate ? '#92400e' : '#fcd34d';
+      ctx.fillText(displayLines[1], canvas.width / 2, canvas.height * 0.67);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function addDecor3D(params: {
   worldGroup: THREE.Group;
   pickables: THREE.Object3D[];
@@ -1455,9 +1787,306 @@ function addDecor3D(params: {
       bloom.position.set(bxOff, boxH + h * 0.45, bzOff);
       addMesh(bloom);
     }
+  } else if (block.type === 'decor_nameplate') {
+    const pw = Math.max(0.5, localW);
+    const pd = Math.max(0.12, localL);
+    const ph = Math.max(0.3, h);
+    const brassMat = new THREE.MeshLambertMaterial({ color: isSelected ? 0x3b82f6 : 0xd97706 });
+    const slateColor = block.color || '#0f172a';
+    const backMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(slateColor) });
+
+    // Brushed brass backing frame
+    const backing = new THREE.Mesh(new THREE.BoxGeometry(pw, ph, pd * 0.72), brassMat);
+    backing.position.set(0, ph / 2, -pd * 0.14);
+    addMesh(backing, true);
+
+    // Recessed dark slate body
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(pw * 0.92, ph * 0.86, pd * 0.36),
+      backMat
+    );
+    body.position.set(0, ph / 2, pd * 0.24);
+    addMesh(body);
+
+    // Front engraved text plate (+Z side)
+    const tex = createNamePlateTexture(block.label, block.color);
+    const faceMat = new THREE.MeshBasicMaterial({ map: tex });
+    const face = new THREE.Mesh(new THREE.PlaneGeometry(pw * 0.9, ph * 0.84), faceMat);
+    face.position.set(0, ph / 2, pd * 0.43);
+    face.userData = { blockId: block.id };
+    group.add(face);
+    pickables.push(face);
+
+    // 4 Brass corner mounting studs
+    const studGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.06, 8);
+    for (const sx of [-pw * 0.41, pw * 0.41]) {
+      for (const sy of [ph * 0.14, ph * 0.86]) {
+        const stud = new THREE.Mesh(studGeo, brassMat);
+        stud.rotation.x = Math.PI / 2;
+        stud.position.set(sx, sy, pd * 0.44);
+        group.add(stud);
+      }
+    }
   }
 
   worldGroup.add(group);
+}
+
+function addGrillWall3D(params: {
+  worldGroup: THREE.Group;
+  pickables: THREE.Object3D[];
+  block: FloorBlock;
+  baseY: number;
+  heightFt: number;
+  wallColor: THREE.Color;
+  edgeColor: THREE.Color;
+  isSelected: boolean;
+  isOpaque: boolean;
+}) {
+  const { worldGroup, pickables, block, baseY, heightFt, wallColor, edgeColor, isSelected, isOpaque } = params;
+  const h = Math.max(0.5, heightFt);
+  const dwarfH = h >= 2 ? Math.min(2.0, h * 0.34) : h * 0.38;
+  const grillH = Math.max(0.2, h - dwarfH);
+
+  const masonryMat = new THREE.MeshLambertMaterial({
+    color: wallColor,
+    transparent: !isOpaque,
+    opacity: isOpaque ? 1 : 0.85,
+  });
+  const ironMat = new THREE.MeshLambertMaterial({
+    color: isSelected ? 0x1d4ed8 : 0x1e293b,
+  });
+  const edgeMat = new THREE.LineBasicMaterial({ color: isSelected ? 0x2563eb : edgeColor });
+
+  const parts = getBlockWorldParts(block);
+  for (const part of parts) {
+    const isHoriz = part.widthFt >= part.depthFt;
+    const len = isHoriz ? part.widthFt : part.depthFt;
+    const wallT = isHoriz ? part.depthFt : part.widthFt;
+    const cx = part.xFt + part.widthFt / 2;
+    const cz = part.yFt + part.depthFt / 2;
+
+    const grp = new THREE.Group();
+    grp.position.set(cx, baseY, cz);
+    if (!isHoriz) {
+      grp.rotation.y = Math.PI / 2;
+    }
+
+    const addPartMesh = (mesh: THREE.Mesh, withEdges = false) => {
+      mesh.userData = { blockId: block.id };
+      grp.add(mesh);
+      pickables.push(mesh);
+      if (withEdges) {
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), edgeMat);
+        edges.position.copy(mesh.position);
+        grp.add(edges);
+      }
+    };
+
+    // Dwarf masonry plinth wall at bottom
+    const baseGeo = new THREE.BoxGeometry(len, dwarfH, wallT);
+    const baseMesh = new THREE.Mesh(baseGeo, masonryMat);
+    baseMesh.position.set(0, dwarfH / 2, 0);
+    addPartMesh(baseMesh, true);
+
+    // End and intermediate masonry pillars
+    const pillarSize = Math.min(len, Math.max(wallT * 1.18, 0.52));
+    const numPillars = Math.max(2, Math.floor(len / 7.5) + 1);
+    const pillarSpan = Math.max(0, len - pillarSize);
+    const pillarGeo = new THREE.BoxGeometry(pillarSize, h, pillarSize);
+    for (let i = 0; i < numPillars; i++) {
+      const px = -pillarSpan / 2 + (pillarSpan * i) / (numPillars - 1);
+      const pillar = new THREE.Mesh(pillarGeo, masonryMat);
+      pillar.position.set(px, h / 2, 0);
+      addPartMesh(pillar, true);
+    }
+
+    // Horizontal top coping rail, mid rail, and sill rail
+    const railSpan = Math.max(0.2, len - pillarSize * 0.6);
+    const railThick = Math.min(0.14, wallT * 0.45);
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(railSpan, 0.14, railThick * 1.15), ironMat);
+    topRail.position.set(0, h - 0.07, 0);
+    addPartMesh(topRail);
+
+    const botRail = new THREE.Mesh(new THREE.BoxGeometry(railSpan, 0.1, railThick), ironMat);
+    botRail.position.set(0, dwarfH + 0.08, 0);
+    addPartMesh(botRail);
+
+    if (grillH > 1.8) {
+      const midRail = new THREE.Mesh(new THREE.BoxGeometry(railSpan, 0.08, railThick * 0.85), ironMat);
+      midRail.position.set(0, dwarfH + grillH * 0.5, 0);
+      addPartMesh(midRail);
+    }
+
+    // Open vertical wrought-iron grill bars along the wall
+    const barSpacingFt = 0.55;
+    const barCount = Math.max(2, Math.floor(railSpan / barSpacingFt));
+    const barGeo = new THREE.BoxGeometry(0.08, Math.max(0.15, grillH - 0.12), 0.08);
+    const barY = dwarfH + grillH / 2;
+    for (let bi = 1; bi < barCount; bi++) {
+      const bxOff = -railSpan / 2 + (railSpan * bi) / barCount;
+      const bar = new THREE.Mesh(barGeo, ironMat);
+      bar.position.set(bxOff, barY, 0);
+      addPartMesh(bar);
+    }
+
+    worldGroup.add(grp);
+  }
+}
+
+function addMainGate3D(params: {
+  worldGroup: THREE.Group;
+  pickables: THREE.Object3D[];
+  block: FloorBlock;
+  baseY: number;
+  heightFt: number;
+  pillarColor: THREE.Color;
+  edgeColor: THREE.Color;
+  isSelected: boolean;
+  isOpaque: boolean;
+  forceOpen: boolean;
+}) {
+  const {
+    worldGroup,
+    pickables,
+    block,
+    baseY,
+    heightFt,
+    pillarColor,
+    edgeColor,
+    isSelected,
+    isOpaque,
+    forceOpen,
+  } = params;
+  const h = Math.max(2, heightFt);
+  const isHoriz = block.widthFt >= block.depthFt;
+  const len = isHoriz ? block.widthFt : block.depthFt;
+  const thick = Math.min(isHoriz ? block.depthFt : block.widthFt, 1.4);
+  const pillarSize = Math.min(len * 0.18, Math.max(0.85, thick * 1.25));
+  const innerLen = Math.max(1.2, len - pillarSize * 2);
+  const isOpenGate = Boolean(block.gateOpen || forceOpen);
+
+  const grp = new THREE.Group();
+  grp.position.set(block.xFt + block.widthFt / 2, baseY, block.yFt + block.depthFt / 2);
+  if (!isHoriz) {
+    grp.rotation.y = Math.PI / 2;
+  }
+
+  const pillarMat = new THREE.MeshLambertMaterial({
+    color: pillarColor,
+    transparent: !isOpaque,
+    opacity: isOpaque ? 1 : 0.88,
+  });
+  const capMat = new THREE.MeshLambertMaterial({ color: 0x475569 });
+  const steelMat = new THREE.MeshLambertMaterial({
+    color: isSelected ? 0x1d4ed8 : block.type === 'gate_sliding' ? 0x334155 : 0x0f172a,
+  });
+  const goldMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
+  const edgeMat = new THREE.LineBasicMaterial({ color: isSelected ? 0x2563eb : edgeColor });
+
+  const registerMesh = (mesh: THREE.Mesh, parent: THREE.Object3D = grp, withEdges = false) => {
+    mesh.userData = { blockId: block.id };
+    parent.add(mesh);
+    pickables.push(mesh);
+    if (withEdges) {
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), edgeMat);
+      edges.position.copy(mesh.position);
+      parent.add(edges);
+    }
+  };
+
+  // Left & Right masonry gate pillars with stepped concrete caps
+  const pGeo = new THREE.BoxGeometry(pillarSize, h, pillarSize);
+  const capGeo = new THREE.BoxGeometry(pillarSize + 0.25, 0.25, pillarSize + 0.25);
+  for (const px of [-len / 2 + pillarSize / 2, len / 2 - pillarSize / 2]) {
+    const pMesh = new THREE.Mesh(pGeo, pillarMat);
+    pMesh.position.set(px, h / 2, 0);
+    registerMesh(pMesh, grp, true);
+
+    const cap = new THREE.Mesh(capGeo, capMat);
+    cap.position.set(px, h + 0.125, 0);
+    registerMesh(cap, grp, true);
+  }
+
+  const gateH = Math.max(1.5, h * 0.86);
+  const buildGateLeaf = (leafW: number, leafParent: THREE.Group, offsetCenterX: number, isSliding: boolean) => {
+    const leafCenterY = 0.22 + gateH / 2;
+    const frameThick = 0.14;
+
+    if (isSliding) {
+      // Horizontal steel louver slats for sliding gate
+      const panel = new THREE.Mesh(new THREE.BoxGeometry(leafW, gateH, 0.12), steelMat);
+      panel.position.set(offsetCenterX, leafCenterY, 0);
+      registerMesh(panel, leafParent, true);
+
+      const slatCount = Math.max(4, Math.floor(gateH / 0.85));
+      for (let i = 1; i < slatCount; i++) {
+        const sy = 0.22 + (gateH * i) / slatCount;
+        const slat = new THREE.Mesh(new THREE.BoxGeometry(leafW - 0.1, 0.08, 0.18), goldMat);
+        slat.position.set(offsetCenterX, sy, 0);
+        leafParent.add(slat);
+      }
+      return;
+    }
+
+    // Wrought-iron swing gate leaf: top/bottom/mid rails + picket bars + brass accent band
+    const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, frameThick, 0.14), steelMat);
+    topRail.position.set(offsetCenterX, 0.22 + gateH - frameThick / 2, 0);
+    registerMesh(topRail, leafParent);
+
+    const botRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, frameThick * 1.4, 0.16), steelMat);
+    botRail.position.set(offsetCenterX, 0.22 + frameThick * 0.7, 0);
+    registerMesh(botRail, leafParent);
+
+    const midRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.1, 0.15), goldMat);
+    midRail.position.set(offsetCenterX, 0.22 + gateH * 0.45, 0);
+    leafParent.add(midRail);
+
+    const barCount = Math.max(3, Math.floor(leafW / 0.55));
+    const barGeo = new THREE.BoxGeometry(0.08, gateH - 0.1, 0.08);
+    for (let bi = 0; bi <= barCount; bi++) {
+      const bxOff = offsetCenterX - leafW / 2 + 0.06 + ((leafW - 0.12) * bi) / barCount;
+      const bar = new THREE.Mesh(barGeo, steelMat);
+      bar.position.set(bxOff, leafCenterY, 0);
+      registerMesh(bar, leafParent);
+    }
+  };
+
+  if (block.type === 'gate_sliding') {
+    // Ground steel rail track
+    const track = new THREE.Mesh(new THREE.BoxGeometry(innerLen + pillarSize, 0.06, 0.18), capMat);
+    track.position.set(0, 0.03, 0);
+    grp.add(track);
+
+    const leafGrp = new THREE.Group();
+    if (isOpenGate) {
+      leafGrp.position.x = innerLen * 0.62;
+    }
+    buildGateLeaf(innerLen, leafGrp, 0, true);
+    grp.add(leafGrp);
+  } else if (block.type === 'gate_double') {
+    const halfW = innerLen / 2 - 0.04;
+    const leftPivot = new THREE.Group();
+    leftPivot.position.set(-len / 2 + pillarSize, 0, 0);
+    if (isOpenGate) leftPivot.rotation.y = 1.35;
+    buildGateLeaf(halfW, leftPivot, halfW / 2, false);
+    grp.add(leftPivot);
+
+    const rightPivot = new THREE.Group();
+    rightPivot.position.set(len / 2 - pillarSize, 0, 0);
+    if (isOpenGate) rightPivot.rotation.y = -1.35;
+    buildGateLeaf(halfW, rightPivot, -halfW / 2, false);
+    grp.add(rightPivot);
+  } else {
+    // Single pedestrian wicket gate
+    const leftPivot = new THREE.Group();
+    leftPivot.position.set(-len / 2 + pillarSize, 0, 0);
+    if (isOpenGate) leftPivot.rotation.y = 1.35;
+    buildGateLeaf(innerLen - 0.04, leftPivot, (innerLen - 0.04) / 2, false);
+    grp.add(leftPivot);
+  }
+
+  worldGroup.add(grp);
 }
 
 export const Floor3DView: React.FC<Floor3DViewProps> = ({
@@ -1472,10 +2101,51 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
   isDark,
   onSelectBlock,
   onUpdateFloorHeight,
+  onPlayModeChange,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [showAllFloors, setShowAllFloors] = useState<boolean>(true);
   const [isOpaque, setIsOpaque] = useState<boolean>(false);
+  const [isPlayMode, setIsPlayMode] = useState<boolean>(false);
+  const [isFlyMode, setIsFlyMode] = useState<boolean>(false);
+  const [isPointerLocked, setIsPointerLocked] = useState<boolean>(false);
+  const [joyKnob, setJoyKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [playDoorOverrides, setPlayDoorOverrides] = useState<Record<string, boolean>>({});
+  const [playWinOverrides, setPlayWinOverrides] = useState<Record<string, boolean>>({});
+  const [interactPrompt, setInteractPrompt] = useState<string | null>(null);
+  const lastPromptRef = useRef<string | null>(null);
+
+  const playActiveRef = useRef<boolean>(false);
+  const flyActiveRef = useRef<boolean>(false);
+  const prevOpaqueRef = useRef<boolean>(false);
+  const playPosRef = useRef<{ x: number; footY: number; z: number; yaw: number; pitch: number }>({
+    x: 20,
+    footY: 0,
+    z: 35,
+    yaw: 0,
+    pitch: -0.04,
+  });
+  const joyVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const flyElevRef = useRef<number>(0);
+  const walkWorldRef = useRef<{ walls: WallSegment2D[]; pads: FloorPad[]; ramps: StairRamp[] }>({
+    walls: [],
+    pads: [],
+    ramps: [],
+  });
+  const floorBaseYRef = useRef<Record<number, number>>({});
+
+  playActiveRef.current = isPlayMode;
+  flyActiveRef.current = isFlyMode;
+
+  useEffect(() => {
+    onPlayModeChange?.(isPlayMode);
+  }, [isPlayMode, onPlayModeChange]);
+
+  useEffect(() => {
+    return () => {
+      onPlayModeChange?.(false);
+    };
+  }, [onPlayModeChange]);
 
   const curFloorHeightFt = floorHeightsFt[activeFloor] || DEFAULT_FLOOR_HEIGHT_FT;
   const heightDisplay = roundForUnit(fromFeet(curFloorHeightFt, unit), unit);
@@ -1528,6 +2198,142 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     sceneRef.current?.updateCamera();
   };
 
+  const effectiveBlocks = useMemo(() => {
+    if (!isPlayMode) return blocks;
+    return blocks.map((b) => {
+      const doors = getBlockDoors(b);
+      const wins = getBlockWindows(b);
+      if (doors.length === 0 && wins.length === 0) return b;
+      return {
+        ...b,
+        door: undefined,
+        doors:
+          doors.length > 0
+            ? doors.map((d, idx) => {
+                const key = `${b.id}::door::${d.id || idx}`;
+                const isOpen = d.type === 'opening' ? true : (playDoorOverrides[key] ?? true);
+                return { ...d, isOpen };
+              })
+            : b.doors,
+        window: undefined,
+        windows:
+          wins.length > 0
+            ? wins.map((w, idx) => {
+                const key = `${b.id}::win::${w.id || idx}`;
+                const isOpen = playWinOverrides[key] ?? Boolean(w.isOpen);
+                return { ...w, isOpen };
+              })
+            : b.windows,
+      };
+    });
+  }, [blocks, isPlayMode, playDoorOverrides, playWinOverrides]);
+
+  const enterPlayMode = () => {
+    prevOpaqueRef.current = isOpaque;
+    setIsOpaque(true);
+    setShowAllFloors(true);
+    setIsFlyMode(false);
+    flyActiveRef.current = false;
+    setPlayDoorOverrides({});
+    setPlayWinOverrides({});
+    lastPromptRef.current = null;
+    setInteractPrompt(null);
+
+    const baseY = floorBaseYRef.current[activeFloor] || 0;
+    let spawnX = initialCenter.x;
+    let spawnZ = initialCenter.z + 18;
+    if (designMode === 'plot' && plot) {
+      spawnX = plot.widthFt / 2;
+      spawnZ = plot.depthFt + 6;
+    } else if (blocks.length > 0) {
+      const fBlocks = blocks.filter((b) => b.floor === activeFloor);
+      const ref = fBlocks.length > 0 ? fBlocks : blocks;
+      const minX = Math.min(...ref.map((b) => b.xFt));
+      const maxX = Math.max(...ref.map((b) => b.xFt + b.widthFt));
+      const maxZ = Math.max(...ref.map((b) => b.yFt + b.depthFt));
+      spawnX = (minX + maxX) / 2;
+      spawnZ = maxZ + 7;
+    }
+
+    playPosRef.current = {
+      x: spawnX,
+      footY: baseY,
+      z: spawnZ,
+      yaw: 0,
+      pitch: -0.04,
+    };
+    playActiveRef.current = true;
+    setIsPlayMode(true);
+  };
+
+  const exitPlayMode = () => {
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    playActiveRef.current = false;
+    setIsPlayMode(false);
+    setIsPointerLocked(false);
+    setIsOpaque(prevOpaqueRef.current);
+    setPlayDoorOverrides({});
+    setPlayWinOverrides({});
+    lastPromptRef.current = null;
+    setInteractPrompt(null);
+  };
+
+  const updateCrosshairPromptRef = useRef<() => void>(() => {});
+  updateCrosshairPromptRef.current = () => {
+    const ctx = sceneRef.current;
+    if (!ctx || !playActiveRef.current) {
+      if (lastPromptRef.current !== null) {
+        lastPromptRef.current = null;
+        setInteractPrompt(null);
+      }
+      return;
+    }
+    const raycaster = new THREE.Raycaster();
+    raycaster.far = 14;
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), ctx.camera);
+    const hits = raycaster.intersectObjects(ctx.pickables, false);
+    const ud = hits[0]?.object.userData as
+      | { interactKind?: 'door' | 'window'; interactOpen?: boolean }
+      | undefined;
+    const next =
+      ud?.interactKind
+        ? `${ud.interactOpen ? 'Close' : 'Open'} ${ud.interactKind === 'door' ? 'Door' : 'Window'}`
+        : null;
+    if (next !== lastPromptRef.current) {
+      lastPromptRef.current = next;
+      setInteractPrompt(next);
+    }
+  };
+
+  const tryInteractAtNdcRef = useRef<(ndcX: number, ndcY: number) => boolean>(() => false);
+  tryInteractAtNdcRef.current = (ndcX: number, ndcY: number) => {
+    const ctx = sceneRef.current;
+    if (!ctx || !playActiveRef.current) return false;
+    const raycaster = new THREE.Raycaster();
+    raycaster.far = 14;
+    raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), ctx.camera);
+    const hits = raycaster.intersectObjects(ctx.pickables, false);
+    const ud = hits[0]?.object.userData as
+      | { interactKind?: 'door' | 'window'; interactKey?: string; interactOpen?: boolean }
+      | undefined;
+    if (!ud?.interactKind || !ud.interactKey) return false;
+    const nextOpen = !ud.interactOpen;
+    if (ud.interactKind === 'door') {
+      setPlayDoorOverrides((prev) => ({ ...prev, [ud.interactKey!]: nextOpen }));
+    } else {
+      setPlayWinOverrides((prev) => ({ ...prev, [ud.interactKey!]: nextOpen }));
+    }
+    return true;
+  };
+
+  const teleportToFloor = (fl: number) => {
+    const baseY = floorBaseYRef.current[fl] || 0;
+    playPosRef.current.footY = baseY;
+    sceneRef.current?.updateCamera();
+  };
+
   // Initialize Three.js WebGL scene once
   useEffect(() => {
     const container = mountRef.current;
@@ -1564,6 +2370,23 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     scene.add(worldGroup);
 
     const updateCamera = () => {
+      if (playActiveRef.current) {
+        if (camera.fov !== 58) {
+          camera.fov = 58;
+          camera.updateProjectionMatrix();
+        }
+        const p = playPosRef.current;
+        camera.position.set(p.x, p.footY + 5.4, p.z);
+        camera.rotation.set(p.pitch, p.yaw, 0, 'YXZ');
+        renderer.render(scene, camera);
+        return;
+      }
+
+      if (camera.fov !== 45) {
+        camera.fov = 45;
+        camera.updateProjectionMatrix();
+      }
+      camera.rotation.set(0, 0, 0, 'XYZ');
       const st = cameraStateRef.current;
       const sinP = Math.sin(st.polar);
       camera.position.set(
@@ -1614,6 +2437,20 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0 && e.button !== 2) return;
       e.preventDefault();
+      if (playActiveRef.current) {
+        if (e.button === 0 && document.pointerLockElement !== domEl) {
+          try {
+            domEl.requestPointerLock?.();
+          } catch {
+            // Pointer lock may not be supported on some browsers; fall back to drag-look
+          }
+        }
+        isDragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        dragDist = 0;
+        return;
+      }
       isDragging = true;
       mode = e.ctrlKey || e.button === 2 ? 'rotate' : 'pan';
       lastX = e.clientX;
@@ -1622,6 +2459,22 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     };
 
     const onMouseMove = (e: MouseEvent) => {
+      if (playActiveRef.current) {
+        const locked = document.pointerLockElement === domEl;
+        if (!locked && !isDragging) return;
+        const dx = locked ? e.movementX : e.clientX - lastX;
+        const dy = locked ? e.movementY : e.clientY - lastY;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        dragDist += Math.hypot(dx, dy);
+        const p = playPosRef.current;
+        const sens = locked ? 0.0024 : 0.0042;
+        p.yaw -= dx * sens;
+        p.pitch = Math.max(-1.35, Math.min(1.35, p.pitch - dy * sens));
+        updateCamera();
+        updateCrosshairPromptRef.current();
+        return;
+      }
       if (!isDragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
@@ -1653,6 +2506,19 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     const onMouseUp = (e: MouseEvent) => {
       if (!isDragging) return;
       isDragging = false;
+      if (playActiveRef.current) {
+        if (dragDist < 5 && e.button === 0 && sceneRef.current) {
+          if (document.pointerLockElement === domEl) {
+            tryInteractAtNdcRef.current(0, 0);
+          } else {
+            const rect = renderer.domElement.getBoundingClientRect();
+            const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+            tryInteractAtNdcRef.current(ndcX, ndcY);
+          }
+        }
+        return;
+      }
       if (dragDist < 5 && e.button === 0 && !e.ctrlKey && sceneRef.current) {
         const rect = renderer.domElement.getBoundingClientRect();
         pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1668,6 +2534,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (playActiveRef.current) return;
       e.preventDefault();
       const st = cameraStateRef.current;
       const factor = e.deltaY > 0 ? 1.09 : 0.91;
@@ -1687,6 +2554,16 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     let pinchLastMidY = 0;
 
     const onTouchStart = (e: TouchEvent) => {
+      if (playActiveRef.current) {
+        if (e.touches.length === 1) {
+          e.preventDefault();
+          touchMode = 'rotate';
+          touchLastX = e.touches[0].clientX;
+          touchLastY = e.touches[0].clientY;
+          touchDragDist = 0;
+        }
+        return;
+      }
       if (e.touches.length === 1) {
         e.preventDefault();
         touchMode = 'rotate';
@@ -1705,6 +2582,23 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      if (playActiveRef.current) {
+        if (touchMode === 'rotate' && e.touches.length === 1) {
+          e.preventDefault();
+          const t = e.touches[0];
+          const dx = t.clientX - touchLastX;
+          const dy = t.clientY - touchLastY;
+          touchLastX = t.clientX;
+          touchLastY = t.clientY;
+          touchDragDist += Math.hypot(dx, dy);
+          const p = playPosRef.current;
+          p.yaw -= dx * 0.005;
+          p.pitch = Math.max(-1.35, Math.min(1.35, p.pitch - dy * 0.005));
+          updateCamera();
+          updateCrosshairPromptRef.current();
+        }
+        return;
+      }
       if (touchMode === 'rotate' && e.touches.length === 1) {
         e.preventDefault();
         const t = e.touches[0];
@@ -1748,6 +2642,17 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     };
 
     const onTouchEnd = (e: TouchEvent) => {
+      if (playActiveRef.current) {
+        if (touchMode === 'rotate' && e.touches.length === 0 && touchDragDist < 8 && e.changedTouches.length > 0) {
+          const t = e.changedTouches[0];
+          const rect = renderer.domElement.getBoundingClientRect();
+          const ndcX = ((t.clientX - rect.left) / rect.width) * 2 - 1;
+          const ndcY = -((t.clientY - rect.top) / rect.height) * 2 + 1;
+          tryInteractAtNdcRef.current(ndcX, ndcY);
+        }
+        if (e.touches.length === 0) touchMode = 'none';
+        return;
+      }
       if (touchMode === 'rotate' && e.touches.length === 0 && touchDragDist < 8 && sceneRef.current) {
         const rect = renderer.domElement.getBoundingClientRect();
         pointer.x = ((touchLastX - rect.left) / rect.width) * 2 - 1;
@@ -1797,6 +2702,138 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     };
   }, [onSelectBlock]);
 
+  // First-person game loop while Play Mode is active
+  useEffect(() => {
+    if (!isPlayMode) return;
+
+    const keys = new Set<string>();
+    const onKeyDown = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) return;
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (e.code === 'KeyF' && !e.repeat) {
+        setIsFlyMode((v) => {
+          const next = !v;
+          flyActiveRef.current = next;
+          return next;
+        });
+        return;
+      }
+      if (e.code === 'KeyE' && !e.repeat) {
+        if (tryInteractAtNdcRef.current(0, 0)) {
+          return;
+        }
+      }
+      keys.add(e.code);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keys.delete(e.code);
+    };
+    const onPointerLockChange = () => {
+      const domEl = sceneRef.current?.renderer.domElement;
+      setIsPointerLocked(Boolean(domEl && document.pointerLockElement === domEl));
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      let moveFwd = -joyVecRef.current.y;
+      let moveRight = joyVecRef.current.x;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) moveFwd += 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) moveFwd -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) moveRight += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) moveRight -= 1;
+
+      let moveUp = flyElevRef.current;
+      if (keys.has('Space') || keys.has('KeyE')) moveUp += 1;
+      if (keys.has('KeyC') || keys.has('ControlLeft')) moveUp -= 1;
+
+      const p = playPosRef.current;
+      const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 1.85 : 1;
+      const speed = 11 * sprint;
+
+      const fwdX = -Math.sin(p.yaw);
+      const fwdZ = -Math.cos(p.yaw);
+      const rightX = Math.cos(p.yaw);
+      const rightZ = -Math.sin(p.yaw);
+
+      const mag = Math.hypot(moveFwd, moveRight);
+      const normFwd = mag > 1 ? moveFwd / mag : moveFwd;
+      const normRight = mag > 1 ? moveRight / mag : moveRight;
+
+      let moved = false;
+      const nextX = p.x + (fwdX * normFwd + rightX * normRight) * speed * dt;
+      const nextZ = p.z + (fwdZ * normFwd + rightZ * normRight) * speed * dt;
+
+      if (flyActiveRef.current) {
+        if (Math.abs(nextX - p.x) > 1e-5 || Math.abs(nextZ - p.z) > 1e-5 || Math.abs(moveUp) > 1e-5) {
+          p.x = nextX;
+          p.z = nextZ;
+          p.footY = Math.max(0, p.footY + moveUp * speed * dt);
+          moved = true;
+        }
+      } else {
+        const world = walkWorldRef.current;
+        const resolved =
+          mag > 0.01
+            ? resolveCircleWallCollisions(nextX, nextZ, p.footY, 0.78, world.walls)
+            : { x: p.x, z: p.z };
+
+        const targetGroundY = getGroundElevationAt(world, resolved.x, resolved.z, p.footY);
+        const diffY = targetGroundY - p.footY;
+        let nextFootY = p.footY;
+        if (Math.abs(diffY) <= 0.02) {
+          nextFootY = targetGroundY;
+        } else if (diffY > 0) {
+          // Climb stairs smoothly
+          nextFootY = Math.min(targetGroundY, p.footY + Math.max(12, diffY * 14) * dt);
+        } else {
+          // Gentle gravity step down
+          nextFootY = Math.max(targetGroundY, p.footY - Math.max(14, -diffY * 12) * dt);
+        }
+
+        if (
+          Math.abs(resolved.x - p.x) > 1e-4 ||
+          Math.abs(resolved.z - p.z) > 1e-4 ||
+          Math.abs(nextFootY - p.footY) > 1e-4
+        ) {
+          p.x = resolved.x;
+          p.z = resolved.z;
+          p.footY = nextFootY;
+          moved = true;
+        }
+      }
+
+      if (moved) {
+        sceneRef.current?.updateCamera();
+      }
+      updateCrosshairPromptRef.current();
+      rafId = requestAnimationFrame(tick);
+    };
+
+    sceneRef.current?.updateCamera();
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      joyVecRef.current = { x: 0, y: 0 };
+      flyElevRef.current = 0;
+    };
+  }, [isPlayMode]);
+
   // Rebuild 3D geometry whenever blocks, floor heights, plot, selection, or theme change
   useEffect(() => {
     const ctx = sceneRef.current;
@@ -1836,7 +2873,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     grid.position.set(initialCenter.x, -0.02, initialCenter.z);
     worldGroup.add(grid);
 
-    // Plot boundary slab & border
+    // Plot boundary slab & border (or subtle ground plane for open floorplans in Play Mode)
     if (designMode === 'plot' && plot) {
       const plotGeo = new THREE.PlaneGeometry(plot.widthFt, plot.depthFt);
       const plotMat = new THREE.MeshLambertMaterial({
@@ -1853,6 +2890,16 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       const borderLines = new THREE.LineSegments(borderGeo, borderMat);
       borderLines.position.set(plot.widthFt / 2, 0.08, plot.depthFt / 2);
       worldGroup.add(borderLines);
+    } else if (isPlayMode) {
+      const floorGeo = new THREE.PlaneGeometry(400, 400);
+      const floorMat = new THREE.MeshLambertMaterial({
+        color: isDark ? 0x0f172a : 0xe2e8f0,
+        side: THREE.DoubleSide,
+      });
+      const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+      floorMesh.rotation.x = -Math.PI / 2;
+      floorMesh.position.set(initialCenter.x, -0.03, initialCenter.z);
+      worldGroup.add(floorMesh);
     }
 
     // Compute cumulative elevation per floor
@@ -1863,13 +2910,22 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       floorBaseY[fl] = accumY;
       accumY += floorHeightsFt[fl] || DEFAULT_FLOOR_HEIGHT_FT;
     }
+    floorBaseYRef.current = floorBaseY;
+    walkWorldRef.current = buildWalkableWorld({
+      blocks: effectiveBlocks,
+      floors,
+      floorBaseY,
+      floorHeightsFt,
+      getBlockHeight: (b, fl) => getBlockElevationHeightFt(b, fl, sortedFloors, floorHeightsFt),
+      includeAllDoors: false,
+    });
 
     const visibleFloors = showAllFloors ? sortedFloors : [activeFloor];
 
     // Floor slabs for multi-floor clarity (keep stairwells, OTS shafts, and double-height voids open)
     for (const fl of visibleFloors) {
       if (fl === sortedFloors[0]) continue;
-      const fBlocks = blocks.filter((b) => b.floor === fl);
+      const fBlocks = effectiveBlocks.filter((b) => b.floor === fl);
       if (fBlocks.length === 0) continue;
       const baseY = floorBaseY[fl] || 0;
       const slabMat = new THREE.MeshLambertMaterial({
@@ -1888,15 +2944,17 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
         ) {
           continue;
         }
-        const slabGeo = new THREE.BoxGeometry(b.widthFt, 0.25, b.depthFt);
-        const slab = new THREE.Mesh(slabGeo, slabMat);
-        slab.position.set(b.xFt + b.widthFt / 2, baseY - 0.125, b.yFt + b.depthFt / 2);
-        worldGroup.add(slab);
+        for (const part of getBlockWorldParts(b)) {
+          const slabGeo = new THREE.BoxGeometry(part.widthFt, 0.25, part.depthFt);
+          const slab = new THREE.Mesh(slabGeo, slabMat);
+          slab.position.set(part.xFt + part.widthFt / 2, baseY - 0.125, part.yFt + part.depthFt / 2);
+          worldGroup.add(slab);
+        }
       }
     }
 
     // Extrude each visible block into 3D
-    for (const block of blocks) {
+    for (const block of effectiveBlocks) {
       if (!visibleFloors.includes(block.floor)) continue;
 
       const tpl = TEMPLATE_BY_TYPE[block.type];
@@ -1913,14 +2971,17 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       if (isOverlay) {
         const cxFt = block.xFt + block.widthFt / 2;
         const czFt = block.yFt + block.depthFt / 2;
-        const containingHostBlocks = blocks.filter(
+        const containingHostBlocks = effectiveBlocks.filter(
           (other) =>
             other.floor === block.floor &&
             !isNonAreaOverlayBlock(other.type) &&
-            cxFt >= other.xFt - 0.15 &&
-            cxFt <= other.xFt + other.widthFt + 0.15 &&
-            czFt >= other.yFt - 0.15 &&
-            czFt <= other.yFt + other.depthFt + 0.15
+            getBlockWorldParts(other).some(
+              (part) =>
+                cxFt >= part.xFt - 0.15 &&
+                cxFt <= part.xFt + part.widthFt + 0.15 &&
+                czFt >= part.yFt - 0.15 &&
+                czFt <= part.yFt + part.depthFt + 0.15
+            )
         );
         for (const host of containingHostBlocks) {
           if (
@@ -1937,6 +2998,10 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
             extraBaseY = Math.max(extraBaseY, 0.03);
           }
         }
+      }
+      if (block.type === 'decor_nameplate') {
+        const mountFt = typeof block.mountHeightFt === 'number' ? block.mountHeightFt : 4.5;
+        extraBaseY += Math.max(0, mountFt);
       }
 
       const baseFillStr = block.color || (isDark ? tpl.fillDark : tpl.fillLight);
@@ -2005,29 +3070,151 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
         continue;
       }
 
+      if (block.type === 'grill_wall') {
+        addGrillWall3D({
+          worldGroup,
+          pickables,
+          block,
+          baseY,
+          heightFt,
+          wallColor: vividColor,
+          edgeColor: new THREE.Color(strokeStr),
+          isSelected,
+          isOpaque,
+        });
+        continue;
+      }
+
+      if (isGateBlock(block.type)) {
+        addMainGate3D({
+          worldGroup,
+          pickables,
+          block,
+          baseY,
+          heightFt,
+          pillarColor: vividColor,
+          edgeColor: new THREE.Color(strokeStr),
+          isSelected,
+          isOpaque,
+          forceOpen: isPlayMode,
+        });
+        continue;
+      }
+
       const isGroundSlab =
         block.type === 'garden' || block.type === 'porch' || block.type === 'entry_veranda';
-      const isTransparentBlock = block.type === 'open_to_sky' || !isOpaque;
+      const renderHeightFt = Math.max(0.06, heightFt);
+      const worldParts = getBlockWorldParts(block);
+      const isMergedPoly = worldParts.length > 1;
+      const loops = isMergedPoly ? getUnionBoundaryLoops(worldParts) : [];
+      const sameFloorBlocks = effectiveBlocks.filter((b) => b.floor === block.floor);
+      const wallCutouts: Record<DoorWall, CutoutInterval[]> = {
+        top: getWallCutouts({
+          block,
+          wall: 'top',
+          wallHeightFt: renderHeightFt,
+          sameFloorBlocks,
+          includeAllDoors: false,
+          allBlocks: effectiveBlocks,
+          floors: sortedFloors,
+          floorHeightsFt,
+          includeVoidOpenings: true,
+        }),
+        bottom: getWallCutouts({
+          block,
+          wall: 'bottom',
+          wallHeightFt: renderHeightFt,
+          sameFloorBlocks,
+          includeAllDoors: false,
+          allBlocks: effectiveBlocks,
+          floors: sortedFloors,
+          floorHeightsFt,
+          includeVoidOpenings: true,
+        }),
+        left: getWallCutouts({
+          block,
+          wall: 'left',
+          wallHeightFt: renderHeightFt,
+          sameFloorBlocks,
+          includeAllDoors: false,
+          allBlocks: effectiveBlocks,
+          floors: sortedFloors,
+          floorHeightsFt,
+          includeVoidOpenings: true,
+        }),
+        right: getWallCutouts({
+          block,
+          wall: 'right',
+          wallHeightFt: renderHeightFt,
+          sameFloorBlocks,
+          includeAllDoors: false,
+          allBlocks: effectiveBlocks,
+          floors: sortedFloors,
+          floorHeightsFt,
+          includeVoidOpenings: true,
+        }),
+      };
+      const mergedLoopCutouts =
+        isMergedPoly && loops.length > 0
+          ? loops.map((loop) =>
+              loop.map((a, i) => {
+                const bPt = loop[(i + 1) % loop.length];
+                return getCutoutsForEdgeSegment({
+                  block,
+                  x1: a.xFt,
+                  y1: a.yFt,
+                  x2: bPt.xFt,
+                  y2: bPt.yFt,
+                  wallHeightFt: renderHeightFt,
+                  sameFloorBlocks,
+                  includeAllDoors: false,
+                  allBlocks: effectiveBlocks,
+                  floors: sortedFloors,
+                  floorHeightsFt,
+                  includeVoidOpenings: true,
+                });
+              })
+            )
+          : [];
+      const hasAnyCutout =
+        wallCutouts.top.length > 0 ||
+        wallCutouts.bottom.length > 0 ||
+        wallCutouts.left.length > 0 ||
+        wallCutouts.right.length > 0 ||
+        mergedLoopCutouts.some((loopArr) => loopArr.some((edgeArr) => edgeArr.length > 0)) ||
+        (block.type === 'indian_shop' && isPlayMode);
+      const stairHasEnclosure =
+        block.type === 'staircase' &&
+        (getBlockDoors(block).some((d) => d.enabled) ||
+          getBlockWindows(block).some((w) => w.enabled));
+      const useCutoutWalls =
+        hasAnyCutout && renderHeightFt >= 0.8 && block.type !== 'open_to_sky';
+      const hideOpenStairShaft = block.type === 'staircase' && !stairHasEnclosure && isPlayMode;
+      const isTransparentBlock =
+        block.type === 'open_to_sky' || (block.type === 'staircase' && !stairHasEnclosure) || !isOpaque;
       const boxOpacity =
         block.type === 'open_to_sky'
           ? 0.35
-          : isOpaque
-            ? 1
-            : block.type === 'staircase'
-              ? 0.14
+          : block.type === 'staircase' && !stairHasEnclosure
+            ? isOpaque
+              ? 0.22
+              : 0.14
+            : isOpaque
+              ? 1
               : isGroundSlab
                 ? 0.72
                 : block.type === 'boundary_wall'
                   ? 0.65
                   : 0.46;
 
-      const renderHeightFt = Math.max(0.06, heightFt);
-      const boxGeo = new THREE.BoxGeometry(block.widthFt, renderHeightFt, block.depthFt);
       const boxMat = new THREE.MeshLambertMaterial({
         color: vividColor,
         transparent: isTransparentBlock,
         opacity: boxOpacity,
-        depthWrite: isOpaque ? block.type !== 'open_to_sky' : isGroundSlab,
+        depthWrite: isOpaque
+          ? block.type !== 'open_to_sky' && !(block.type === 'staircase' && !stairHasEnclosure)
+          : isGroundSlab,
+        side: useCutoutWalls || isPlayMode ? THREE.DoubleSide : THREE.FrontSide,
       });
 
       const stairFloorIdx = sortedFloors.indexOf(block.floor);
@@ -2047,53 +3234,277 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
             Math.abs(other.yFt - block.yFt) < block.depthFt
         );
 
-      let meshMaterial: THREE.Material | THREE.Material[] = boxMat;
-      if (block.type === 'staircase') {
-        const openFaceMat = new THREE.MeshBasicMaterial({
-          transparent: true,
-          opacity: 0,
-          depthWrite: false,
-        });
-        // Keep +Y top face transparent (and -Y bottom face open when stacked)
-        meshMaterial = [
-          boxMat,
-          boxMat,
-          openFaceMat,
-          block.floor > sortedFloors[0] && showAllFloors ? openFaceMat : boxMat,
-          boxMat,
-          boxMat,
-        ];
-      } else if (block.type === 'stair_closure') {
-        const openFaceMat = new THREE.MeshBasicMaterial({
-          transparent: true,
-          opacity: 0,
-          depthWrite: false,
-        });
-        // Close +Y top with the overhanging roof cap (when >=0.6ft), keep -Y open above lower floor stairs
-        const topFaceMat = renderHeightFt >= 0.6 ? openFaceMat : boxMat;
-        const bottomFaceMat =
-          block.floor > sortedFloors[0] && showAllFloors ? openFaceMat : boxMat;
-        meshMaterial = [boxMat, boxMat, topFaceMat, bottomFaceMat, boxMat, boxMat];
+      const lineMat = new THREE.LineBasicMaterial({
+        color: isSelected ? 0x2563eb : new THREE.Color(strokeStr),
+      });
+
+      if (hideOpenStairShaft) {
+        // Skip enclosing shaft box walls in Play mode when staircase has no custom door/window walls
+      } else if (useCutoutWalls) {
+        const buildWallGeo = (wallLen: number, cutouts: CutoutInterval[]): THREE.BufferGeometry | null => {
+          const isFullWallCutout = cutouts.some(
+            (c) =>
+              c.u0 <= 0.06 &&
+              c.u1 >= wallLen - 0.06 &&
+              c.v0 <= 0.06 &&
+              c.v1 >= renderHeightFt - 0.06
+          );
+          if (isFullWallCutout) return null;
+
+          const shape = new THREE.Shape();
+          shape.moveTo(0, 0);
+          shape.lineTo(wallLen, 0);
+          shape.lineTo(wallLen, renderHeightFt);
+          shape.lineTo(0, renderHeightFt);
+          shape.closePath();
+
+          const sortedCutouts = [...cutouts].sort(
+            (a, b) => (b.u1 - b.u0) * (b.v1 - b.v0) - (a.u1 - a.u0) * (a.v1 - a.v0)
+          );
+          const placed: CutoutInterval[] = [];
+          for (const c of sortedCutouts) {
+            if (c.u1 - c.u0 < 0.2 || c.v1 - c.v0 < 0.2) continue;
+            const overlapsPlaced = placed.some(
+              (p) => c.u0 < p.u1 + 0.02 && c.u1 > p.u0 - 0.02 && c.v0 < p.v1 + 0.02 && c.v1 > p.v0 - 0.02
+            );
+            if (overlapsPlaced) continue;
+            placed.push(c);
+
+            const hole = new THREE.Path();
+            hole.moveTo(c.u0, c.v0);
+            hole.lineTo(c.u0, c.v1);
+            hole.lineTo(c.u1, c.v1);
+            hole.lineTo(c.u1, c.v0);
+            hole.closePath();
+            shape.holes.push(hole);
+          }
+          return new THREE.ShapeGeometry(shape);
+        };
+
+        const addPlanePiece = (
+          geo: THREE.BufferGeometry | null,
+          px: number,
+          py: number,
+          pz: number,
+          rx = 0,
+          ry = 0
+        ) => {
+          if (!geo) return;
+          const piece = new THREE.Mesh(geo, boxMat);
+          piece.position.set(px, py, pz);
+          piece.rotation.set(rx, ry, 0);
+          piece.userData = { blockId: block.id };
+          worldGroup.add(piece);
+          pickables.push(piece);
+
+          const e = new THREE.LineSegments(new THREE.EdgesGeometry(geo), lineMat);
+          e.position.copy(piece.position);
+          e.rotation.copy(piece.rotation);
+          worldGroup.add(e);
+        };
+
+        const shopOpenWall: DoorWall | null =
+          block.type === 'indian_shop' && isPlayMode
+            ? (block.rotation || 0) === 90
+              ? 'left'
+              : block.rotation === 180
+                ? 'top'
+                : block.rotation === 270
+                  ? 'right'
+                  : 'bottom'
+            : null;
+
+        if (isMergedPoly && loops.length > 0) {
+          // Merged polygon walls: cut exact apertures along every outer loop edge
+          loops.forEach((loop, loopIdx) => {
+            for (let i = 0; i < loop.length; i++) {
+              const a = loop[i];
+              const bPt = loop[(i + 1) % loop.length];
+              const edgeLen = Math.hypot(bPt.xFt - a.xFt, bPt.yFt - a.yFt);
+              if (edgeLen < 0.1) continue;
+              const edgeCutouts = mergedLoopCutouts[loopIdx]?.[i] || [];
+              const rotY = Math.atan2(-(bPt.yFt - a.yFt), bPt.xFt - a.xFt);
+              addPlanePiece(buildWallGeo(edgeLen, edgeCutouts), a.xFt, baseY, a.yFt, 0, rotY);
+            }
+          });
+
+          // Top ceiling & bottom floor horizontal caps matching the exact merged polygon
+          const capShape = new THREE.Shape();
+          loops[0].forEach((pt, idx) => {
+            if (idx === 0) capShape.moveTo(pt.xFt, -pt.yFt);
+            else capShape.lineTo(pt.xFt, -pt.yFt);
+          });
+          capShape.closePath();
+          for (let li = 1; li < loops.length; li++) {
+            const hole = new THREE.Path();
+            loops[li].forEach((pt, idx) => {
+              if (idx === 0) hole.moveTo(pt.xFt, -pt.yFt);
+              else hole.lineTo(pt.xFt, -pt.yFt);
+            });
+            hole.closePath();
+            capShape.holes.push(hole);
+          }
+          const polyCapGeo = new THREE.ShapeGeometry(capShape);
+          const showTop =
+            block.type !== 'staircase' && !(block.type === 'stair_closure' && renderHeightFt >= 0.6);
+          if (showTop) {
+            addPlanePiece(polyCapGeo, 0, baseY + renderHeightFt, 0, -Math.PI / 2, 0);
+          }
+          const showBottom =
+            !(
+              (block.type === 'staircase' || block.type === 'stair_closure') &&
+              block.floor > sortedFloors[0] &&
+              showAllFloors
+            );
+          if (showBottom) {
+            addPlanePiece(polyCapGeo.clone(), 0, baseY + 0.015, 0, -Math.PI / 2, 0);
+          }
+        } else {
+          // 4 vertical walls (with open window & door cutouts punched directly in matching walls)
+          if (shopOpenWall !== 'top') {
+            addPlanePiece(
+              buildWallGeo(block.widthFt, wallCutouts.top),
+              block.xFt,
+              baseY,
+              block.yFt
+            );
+          }
+          if (shopOpenWall !== 'bottom') {
+            addPlanePiece(
+              buildWallGeo(block.widthFt, wallCutouts.bottom),
+              block.xFt,
+              baseY,
+              block.yFt + block.depthFt
+            );
+          }
+          if (shopOpenWall !== 'left') {
+            addPlanePiece(
+              buildWallGeo(block.depthFt, wallCutouts.left),
+              block.xFt,
+              baseY,
+              block.yFt,
+              0,
+              -Math.PI / 2
+            );
+          }
+          if (shopOpenWall !== 'right') {
+            addPlanePiece(
+              buildWallGeo(block.depthFt, wallCutouts.right),
+              block.xFt + block.widthFt,
+              baseY,
+              block.yFt,
+              0,
+              -Math.PI / 2
+            );
+          }
+
+          // Ceiling (+Y) & Floor (-Y) faces so interior shows cleanly when looking inside through open window
+          const capGeo = new THREE.PlaneGeometry(block.widthFt, block.depthFt);
+          const showTop =
+            block.type !== 'staircase' && !(block.type === 'stair_closure' && renderHeightFt >= 0.6);
+          if (showTop) {
+            addPlanePiece(
+              capGeo,
+              block.xFt + block.widthFt / 2,
+              baseY + renderHeightFt,
+              block.yFt + block.depthFt / 2,
+              -Math.PI / 2,
+              0
+            );
+          }
+          const showBottom =
+            !(
+              (block.type === 'staircase' || block.type === 'stair_closure') &&
+              block.floor > sortedFloors[0] &&
+              showAllFloors
+            );
+          if (showBottom) {
+            addPlanePiece(
+              capGeo.clone(),
+              block.xFt + block.widthFt / 2,
+              baseY + 0.015,
+              block.yFt + block.depthFt / 2,
+              Math.PI / 2,
+              0
+            );
+          }
+        }
+      } else {
+        let meshGeo: THREE.BufferGeometry;
+        let meshPosX = block.xFt + block.widthFt / 2;
+        let meshPosY = baseY + renderHeightFt / 2;
+        let meshPosZ = block.yFt + block.depthFt / 2;
+        let meshMaterial: THREE.Material | THREE.Material[] = boxMat;
+
+        const polyLoops = isMergedPoly ? loops : [];
+        if (isMergedPoly && polyLoops.length > 0) {
+          const shape = new THREE.Shape();
+          polyLoops[0].forEach((pt, idx) => {
+            if (idx === 0) shape.moveTo(pt.xFt, -pt.yFt);
+            else shape.lineTo(pt.xFt, -pt.yFt);
+          });
+          shape.closePath();
+
+          for (let li = 1; li < polyLoops.length; li++) {
+            const hole = new THREE.Path();
+            polyLoops[li].forEach((pt, idx) => {
+              if (idx === 0) hole.moveTo(pt.xFt, -pt.yFt);
+              else hole.lineTo(pt.xFt, -pt.yFt);
+            });
+            hole.closePath();
+            shape.holes.push(hole);
+          }
+
+          meshGeo = new THREE.ExtrudeGeometry(shape, {
+            depth: renderHeightFt,
+            bevelEnabled: false,
+            steps: 1,
+          });
+          meshGeo.rotateX(-Math.PI / 2);
+          meshPosX = 0;
+          meshPosY = baseY;
+          meshPosZ = 0;
+        } else {
+          meshGeo = new THREE.BoxGeometry(block.widthFt, renderHeightFt, block.depthFt);
+          if (block.type === 'staircase') {
+            const openFaceMat = new THREE.MeshBasicMaterial({
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+            });
+            // Keep +Y top face transparent (and -Y bottom face open when stacked)
+            meshMaterial = [
+              boxMat,
+              boxMat,
+              openFaceMat,
+              block.floor > sortedFloors[0] && showAllFloors ? openFaceMat : boxMat,
+              boxMat,
+              boxMat,
+            ];
+          } else if (block.type === 'stair_closure') {
+            const openFaceMat = new THREE.MeshBasicMaterial({
+              transparent: true,
+              opacity: 0,
+              depthWrite: false,
+            });
+            // Close +Y top with the overhanging roof cap (when >=0.6ft), keep -Y open above lower floor stairs
+            const topFaceMat = renderHeightFt >= 0.6 ? openFaceMat : boxMat;
+            const bottomFaceMat =
+              block.floor > sortedFloors[0] && showAllFloors ? openFaceMat : boxMat;
+            meshMaterial = [boxMat, boxMat, topFaceMat, bottomFaceMat, boxMat, boxMat];
+          }
+        }
+
+        const mesh = new THREE.Mesh(meshGeo, meshMaterial);
+        mesh.position.set(meshPosX, meshPosY, meshPosZ);
+        mesh.userData = { blockId: block.id };
+        worldGroup.add(mesh);
+        pickables.push(mesh);
+
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(meshGeo), lineMat);
+        edges.position.copy(mesh.position);
+        worldGroup.add(edges);
       }
-
-      const mesh = new THREE.Mesh(boxGeo, meshMaterial);
-      mesh.position.set(
-        block.xFt + block.widthFt / 2,
-        baseY + renderHeightFt / 2,
-        block.yFt + block.depthFt / 2
-      );
-      mesh.userData = { blockId: block.id };
-      worldGroup.add(mesh);
-      pickables.push(mesh);
-
-      const edges = new THREE.LineSegments(
-        new THREE.EdgesGeometry(boxGeo),
-        new THREE.LineBasicMaterial({
-          color: isSelected ? 0x2563eb : new THREE.Color(strokeStr),
-        })
-      );
-      edges.position.copy(mesh.position);
-      worldGroup.add(edges);
 
       if (block.type === 'staircase') {
         addStaircaseSteps3D({
@@ -2105,10 +3516,65 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           stepColor: vividColor.clone().lerp(new THREE.Color(strokeStr), 0.35),
           edgeColor: new THREE.Color(strokeStr),
           isOpaque,
+          isSelected,
+          isDark,
+          allBlocks: effectiveBlocks,
         });
       }
 
-      if (block.type === 'stair_closure') {
+      // Auto metal guardrails along open upper-floor corridor/balcony edges overlooking voids
+      if (
+        (block.type === 'corridor' || block.type === 'balcony') &&
+        block.floor > sortedFloors[0]
+      ) {
+        const edgePairs: Array<[number, number, number, number]> =
+          isMergedPoly && loops.length > 0
+            ? loops.flatMap((loop) =>
+                loop.map((a, i) => {
+                  const bPt = loop[(i + 1) % loop.length];
+                  return [a.xFt, a.yFt, bPt.xFt, bPt.yFt] as [number, number, number, number];
+                })
+              )
+            : [
+                [block.xFt, block.yFt, block.xFt + block.widthFt, block.yFt],
+                [block.xFt, block.yFt + block.depthFt, block.xFt + block.widthFt, block.yFt + block.depthFt],
+                [block.xFt, block.yFt, block.xFt, block.yFt + block.depthFt],
+                [block.xFt + block.widthFt, block.yFt, block.xFt + block.widthFt, block.yFt + block.depthFt],
+              ];
+        const voidRailMat = new THREE.MeshLambertMaterial({
+          color: isSelected ? 0x1d4ed8 : isDark ? 0x94a3b8 : 0x334155,
+        });
+        for (const [ex1, ey1, ex2, ey2] of edgePairs) {
+          for (const span of getVoidIntervalsForEdge({
+            block,
+            x1: ex1,
+            y1: ey1,
+            x2: ex2,
+            y2: ey2,
+            allBlocks: effectiveBlocks,
+            floors: sortedFloors,
+          })) {
+            if (hasExistingRailingAlongEdge(span.x1, span.z1, span.x2, span.z2, sameFloorBlocks)) {
+              continue;
+            }
+            addMetalRailingSegment3D({
+              parent: worldGroup,
+              x1: span.x1,
+              y1: baseY,
+              z1: span.z1,
+              x2: span.x2,
+              y2: baseY,
+              z2: span.z2,
+              railHeightFt: 3.0,
+              metalMat: voidRailMat,
+              pickables,
+              blockId: block.id,
+            });
+          }
+        }
+      }
+
+      if (block.type === 'stair_closure' && !isMergedPoly) {
         addStairClosureRoof3D({
           worldGroup,
           pickables,
@@ -2129,36 +3595,45 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           baseY,
           heightFt,
           accentColor: new THREE.Color(strokeStr),
+          isPlayMode,
         });
       }
 
-      if (block.door?.enabled) {
+      const doorsList = getBlockDoors(block);
+      doorsList.forEach((door, doorIdx) => {
+        if (!door.enabled) return;
         addBlockDoor3D({
           worldGroup,
           pickables,
           block,
+          door,
+          doorIdx,
           baseY,
           blockHeightFt: renderHeightFt,
+          forceOpen: false,
         });
-      }
+      });
 
-      for (const win of getBlockWindows(block)) {
-        if (!win.enabled) continue;
+      const winsList = getBlockWindows(block);
+      winsList.forEach((win, winIdx) => {
+        if (!win.enabled) return;
         addBlockWindow3D({
           worldGroup,
           pickables,
           block,
           win,
+          winIdx,
           baseY,
           blockHeightFt: renderHeightFt,
         });
-      }
+      });
 
       // Top face label for readable blocks (skip intermediate stacked staircases so label isn't floating inside the shaft)
-      if (block.widthFt >= 2 && block.depthFt >= 2 && block.type !== 'boundary_wall' && !hasStairAbove) {
-        const rotateLabel = block.depthFt > block.widthFt * 1.25;
-        const availLong = rotateLabel ? block.depthFt : block.widthFt;
-        const availShort = rotateLabel ? block.widthFt : block.depthFt;
+      const labelRect3D = getBlockPrimaryLabelRect(block);
+      if (labelRect3D.widthFt >= 2 && labelRect3D.depthFt >= 2 && block.type !== 'boundary_wall' && !hasStairAbove) {
+        const rotateLabel = labelRect3D.depthFt > labelRect3D.widthFt * 1.25;
+        const availLong = rotateLabel ? labelRect3D.depthFt : labelRect3D.widthFt;
+        const availShort = rotateLabel ? labelRect3D.widthFt : labelRect3D.depthFt;
         const aspect = 192 / 512;
         const labelW = Math.min(availLong * 0.92, (availShort * 0.88) / aspect, 14);
         const labelD = labelW * aspect;
@@ -2181,9 +3656,9 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
             labelMesh.rotation.z = Math.PI / 2;
           }
           labelMesh.position.set(
-            block.xFt + block.widthFt / 2,
+            labelRect3D.xFt + labelRect3D.widthFt / 2,
             baseY + renderHeightFt + 0.04,
-            block.yFt + block.depthFt / 2
+            labelRect3D.yFt + labelRect3D.depthFt / 2
           );
           worldGroup.add(labelMesh);
         }
@@ -2191,16 +3666,21 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     }
 
     updateCamera();
+    if (playActiveRef.current) {
+      updateCrosshairPromptRef.current();
+    }
   }, [
     activeFloor,
     blocks,
     designMode,
+    effectiveBlocks,
     floorHeightsFt,
     floors,
     initialCenter.x,
     initialCenter.z,
     isDark,
     isOpaque,
+    isPlayMode,
     plot,
     selectedId,
     showAllFloors,
@@ -2214,26 +3694,89 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
     >
       <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
-      {/* Top-left Floor Height & Multi-floor controls */}
+      {/* Center crosshair dot & door/window interact prompt in Play Mode */}
+      {isPlayMode && (
+        <>
+          <div className="pointer-events-none absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/85 shadow-sm ring-1 ring-slate-900/60" />
+          {interactPrompt && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 mt-4 -translate-x-1/2 rounded-full bg-slate-900/85 px-3 py-1 text-[11px] font-semibold text-white shadow-md backdrop-blur-sm">
+              {interactPrompt} <span className="ml-1 hidden text-slate-300 sm:inline">(Click / E)</span>
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Top-left Floor Height, Opaque, Multi-floor & Play controls */}
       <div className="absolute left-3 top-3 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 sm:left-4 sm:top-4 sm:gap-2">
-        <div className="flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-sm">
-          <span className="font-semibold text-[var(--text-secondary)]">
-            Floor {activeFloor} Height ({unit}):
-          </span>
-          <input
-            type="number"
-            step="any"
-            min="1"
-            value={heightDisplay}
-            onChange={(e) => {
-              const val = Number(e.target.value);
-              if (!Number.isFinite(val) || val <= 0) return;
-              const ft = Math.max(1, toFeet(val, unit));
-              onUpdateFloorHeight(activeFloor, Math.round(ft * 1000) / 1000);
-            }}
-            className="input-field w-16 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] px-2 py-0.5 text-xs font-bold text-[var(--text-primary)] focus:border-blue-500 focus:outline-none"
-          />
-        </div>
+        {isPlayMode ? (
+          <>
+            <button
+              type="button"
+              onClick={exitPlayMode}
+              className="flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white shadow-md hover:bg-red-700"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>Exit Play</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setIsFlyMode((v) => {
+                  const next = !v;
+                  flyActiveRef.current = next;
+                  return next;
+                })
+              }
+              className={`flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold shadow-md backdrop-blur-sm transition ${
+                isFlyMode
+                  ? 'border-indigo-500 bg-indigo-600 text-white'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)]'
+              }`}
+              title="Toggle Walk (solid walls & stair climbing) vs Fly (pass through walls)"
+            >
+              {isFlyMode ? <Wind className="h-3.5 w-3.5" /> : <Footprints className="h-3.5 w-3.5" />}
+              <span>{isFlyMode ? 'Fly (F)' : 'Walk (F)'}</span>
+            </button>
+
+            {floors.length > 1 && (
+              <div className="flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-1 text-xs shadow-md backdrop-blur-sm">
+                {[...floors]
+                  .sort((a, b) => a - b)
+                  .map((fl) => (
+                    <button
+                      key={fl}
+                      type="button"
+                      onClick={() => teleportToFloor(fl)}
+                      className="rounded-lg px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:bg-blue-600 hover:text-white"
+                      title={`Jump to Floor ${fl}`}
+                    >
+                      F{fl}
+                    </button>
+                  ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-3 py-1.5 text-xs shadow-md backdrop-blur-sm">
+            <span className="font-semibold text-[var(--text-secondary)]">
+              Floor {activeFloor} Height ({unit}):
+            </span>
+            <input
+              type="number"
+              step="any"
+              min="1"
+              value={heightDisplay}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                if (!Number.isFinite(val) || val <= 0) return;
+                const ft = Math.max(1, toFeet(val, unit));
+                onUpdateFloorHeight(activeFloor, Math.round(ft * 1000) / 1000);
+              }}
+              className="input-field w-16 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] px-2 py-0.5 text-xs font-bold text-[var(--text-primary)] focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+        )}
 
         <div className="flex items-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 p-1 text-xs shadow-md backdrop-blur-sm">
           <button
@@ -2260,7 +3803,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           </button>
         </div>
 
-        {floors.length > 1 && (
+        {!isPlayMode && floors.length > 1 && (
           <button
             type="button"
             onClick={() => setShowAllFloors((v) => !v)}
@@ -2270,30 +3813,149 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
             <span>{showAllFloors ? 'All Floors Stacked' : `Floor ${activeFloor} Only`}</span>
           </button>
         )}
+
+        {!isPlayMode && (
+          <button
+            type="button"
+            onClick={enterPlayMode}
+            className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-md hover:bg-emerald-700"
+            title="Enter First-Person Game Walkthrough Mode (WASD + Mouse Look / Touch Joystick)"
+          >
+            <Gamepad2 className="h-4 w-4" />
+            <span>Play / Walk</span>
+          </button>
+        )}
       </div>
+
+      {/* Play Mode Mobile/Touch Virtual Thumbstick & Fly Controls */}
+      {isPlayMode && (
+        <>
+          <div
+            onTouchStart={(e) => {
+              e.stopPropagation();
+            }}
+            onTouchMove={(e) => {
+              if (e.touches.length !== 1) return;
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const cx = rect.left + rect.width / 2;
+              const cy = rect.top + rect.height / 2;
+              const maxR = rect.width * 0.38;
+              let dx = e.touches[0].clientX - cx;
+              let dy = e.touches[0].clientY - cy;
+              const dist = Math.hypot(dx, dy);
+              if (dist > maxR) {
+                dx = (dx / dist) * maxR;
+                dy = (dy / dist) * maxR;
+              }
+              joyVecRef.current = { x: dx / maxR, y: dy / maxR };
+              setJoyKnob({ x: dx, y: dy });
+            }}
+            onTouchEnd={(e) => {
+              e.stopPropagation();
+              joyVecRef.current = { x: 0, y: 0 };
+              setJoyKnob({ x: 0, y: 0 });
+            }}
+            onTouchCancel={() => {
+              joyVecRef.current = { x: 0, y: 0 };
+              setJoyKnob({ x: 0, y: 0 });
+            }}
+            style={{ touchAction: 'none' }}
+            className="absolute bottom-14 left-4 flex h-24 w-24 items-center justify-center rounded-full border border-white/30 bg-slate-900/45 shadow-xl backdrop-blur-sm sm:bottom-16 lg:hidden"
+          >
+            <div
+              className="h-10 w-10 rounded-full border border-white/50 bg-white/80 shadow-md"
+              style={{ transform: `translate(${joyKnob.x}px, ${joyKnob.y}px)` }}
+            />
+          </div>
+
+          {isFlyMode && (
+            <div className="absolute bottom-14 right-4 flex flex-col gap-2 sm:bottom-16 lg:hidden">
+              <button
+                type="button"
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  flyElevRef.current = 1;
+                }}
+                onTouchEnd={() => {
+                  flyElevRef.current = 0;
+                }}
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-white/30 bg-slate-900/65 text-white shadow-lg"
+                aria-label="Fly Up"
+              >
+                <ArrowUp className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  flyElevRef.current = -1;
+                }}
+                onTouchEnd={() => {
+                  flyElevRef.current = 0;
+                }}
+                className="flex h-11 w-11 items-center justify-center rounded-full border border-white/30 bg-slate-900/65 text-white shadow-lg"
+                aria-label="Fly Down"
+              >
+                <ArrowDown className="h-5 w-5" />
+              </button>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Bottom Controls Hint & Reset Camera */}
       <div className="pointer-events-none absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-1.5 sm:bottom-4 sm:left-4 sm:right-4 sm:gap-2">
         <div className="pointer-events-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-2.5 py-1 text-[11px] text-[var(--text-secondary)] shadow-md backdrop-blur-sm sm:px-3 sm:py-1.5 sm:text-xs">
-          <span className="hidden sm:inline">
-            <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Pan &nbsp;•&nbsp;{' '}
-            <span className="font-semibold text-[var(--text-primary)]">Ctrl + Drag:</span> Rotate &nbsp;•&nbsp;{' '}
-            <span className="font-semibold text-[var(--text-primary)]">Wheel:</span> Zoom
-          </span>
-          <span className="sm:hidden">
-            <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Rotate &nbsp;•&nbsp;{' '}
-            <span className="font-semibold text-[var(--text-primary)]">2-Finger:</span> Pan/Zoom
-          </span>
+          {isPlayMode ? (
+            <>
+              <span className="hidden sm:inline">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  {isPointerLocked ? 'Mouse:' : 'Click / Drag:'}
+                </span>{' '}
+                Look &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">WASD / Arrows:</span> Move &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">Click / E:</span> Door &amp; Window &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">Shift:</span> Sprint &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">F:</span> {isFlyMode ? 'Walk' : 'Fly'}
+                {isFlyMode && (
+                  <>
+                    {' '}
+                    &nbsp;•&nbsp; <span className="font-semibold text-[var(--text-primary)]">Space/C:</span> Up/Down
+                  </>
+                )}
+              </span>
+              <span className="sm:hidden">
+                <span className="font-semibold text-[var(--text-primary)]">Stick:</span> Walk &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Look &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">Tap:</span> Door/Window
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="hidden sm:inline">
+                <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Pan &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">Ctrl + Drag:</span> Rotate &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">Wheel:</span> Zoom
+              </span>
+              <span className="sm:hidden">
+                <span className="font-semibold text-[var(--text-primary)]">Drag:</span> Rotate &nbsp;•&nbsp;{' '}
+                <span className="font-semibold text-[var(--text-primary)]">2-Finger:</span> Pan/Zoom
+              </span>
+            </>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={resetCamera}
-          className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] shadow-md backdrop-blur-sm hover:border-blue-400 sm:px-3 sm:py-1.5 sm:text-xs"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Reset 3D View
-        </button>
+        {!isPlayMode && (
+          <button
+            type="button"
+            onClick={resetCamera}
+            className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]/95 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] shadow-md backdrop-blur-sm hover:border-blue-400 sm:px-3 sm:py-1.5 sm:text-xs"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset 3D View
+          </button>
+        )}
       </div>
     </div>
   );

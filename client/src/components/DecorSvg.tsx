@@ -408,6 +408,33 @@ export const DecorSvg: React.FC<DecorSvgProps> = ({
           ))}
         </>
       )}
+
+      {type === 'decor_nameplate' && (
+        <>
+          <rect
+            x={lx}
+            y={ly}
+            width={bw}
+            height={bh}
+            rx={1.5}
+            fill="#1e293b"
+            fillOpacity={0.85}
+            stroke="#b45309"
+            strokeWidth={1.3}
+          />
+          {/* Front engraved face indicator (+Y side at rotation 0°) */}
+          <line
+            x1={lx + 1}
+            y1={ly + bh}
+            x2={lx + bw - 1}
+            y2={ly + bh}
+            stroke="#f59e0b"
+            strokeWidth={2}
+          />
+          <circle cx={lx + 3} cy={0} r={1.2} fill="#fbbf24" />
+          <circle cx={lx + bw - 3} cy={0} r={1.2} fill="#fbbf24" />
+        </>
+      )}
     </g>
   );
 };

@@ -12,10 +12,12 @@ import type {
 } from '../types/floor';
 import {
   TEMPLATE_BY_TYPE,
+  getBlockDoors,
   getBlockWindows,
   getTemplateDefaultSizeFt,
   isCarBlock,
   isDecorBlock,
+  isGateBlock,
   isNonAreaOverlayBlock,
   isPersonBlock,
   isTwoWheelerBlock,
@@ -23,12 +25,18 @@ import {
   type BlockCreateOptions,
 } from '../utils/blocks';
 import {
+  blocksOverlap,
   blocksShouldAvoidOverlap,
-  isInsidePlot,
-  rectsOverlap,
+  isBlockInsidePlot,
   snapBlockPosition,
   snapValueToStep,
 } from '../utils/snapping';
+import {
+  getBlockAreaSqFt,
+  getBlockPrimaryLabelRect,
+  getBlockUnionSvgPath,
+  getBlockWorldParts,
+} from '../utils/mergeGeometry';
 import { formatArea, formatLength, fromFeet } from '../utils/units';
 import { CarSvg } from './CarSvg';
 import { DecorSvg } from './DecorSvg';
@@ -292,6 +300,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
           depthFt: dragState.depthFt,
           movingId: dragState.blockId,
           movingType: movingBlock?.type,
+          movingParts: movingBlock?.parts,
           peers: blocks,
           referencePeers: lowerFloorBlocks,
           plot: designMode === 'plot' ? plot : null,
@@ -468,7 +477,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
     () =>
       blocks
         .filter((b) => !isNonAreaOverlayBlock(b.type))
-        .reduce((acc, b) => acc + b.widthFt * b.depthFt, 0),
+        .reduce((acc, b) => acc + getBlockAreaSqFt(b), 0),
     [blocks]
   );
 
@@ -782,22 +791,52 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
             const fill = below.color || (isDark ? tpl.fillDark : tpl.fillLight);
             const stroke = isDark ? tpl.strokeDark : tpl.strokeLight;
 
+            const belowParts = getBlockWorldParts(below);
+            const isMergedBelow = belowParts.length > 1;
+            const belowLabelRect = getBlockPrimaryLabelRect(below);
+            const lbx = belowLabelRect.xFt * pxPerFt;
+            const lby = belowLabelRect.yFt * pxPerFt;
+            const lbw = belowLabelRect.widthFt * pxPerFt;
+            const lbh = belowLabelRect.depthFt * pxPerFt;
+
             return (
               <g
                 key={`below-${below.id}`}
                 pointerEvents="none"
                 opacity={isImmediateBelow ? 0.34 : 0.16}
               >
-                <rect
-                  x={bx}
-                  y={by}
-                  width={bw}
-                  height={bh}
-                  fill={fill}
-                  stroke={stroke}
-                  strokeWidth={1.2}
-                  strokeDasharray="4 3"
-                />
+                {isMergedBelow ? (
+                  <>
+                    {belowParts.map((part, pIdx) => (
+                      <rect
+                        key={pIdx}
+                        x={part.xFt * pxPerFt}
+                        y={part.yFt * pxPerFt}
+                        width={part.widthFt * pxPerFt}
+                        height={part.depthFt * pxPerFt}
+                        fill={fill}
+                      />
+                    ))}
+                    <path
+                      d={getBlockUnionSvgPath(below, pxPerFt)}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={1.2}
+                      strokeDasharray="4 3"
+                    />
+                  </>
+                ) : (
+                  <rect
+                    x={bx}
+                    y={by}
+                    width={bw}
+                    height={bh}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={1.2}
+                    strokeDasharray="4 3"
+                  />
+                )}
                 {below.type === 'staircase' && (
                   <StaircaseSvg
                     x={bx}
@@ -810,19 +849,227 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                     strokeColor={stroke}
                   />
                 )}
-                {bw > 34 && bh > 22 && (
+                {lbw > 34 && lbh > 22 && (
                   <text
-                    x={bx + bw / 2}
-                    y={by + bh / 2}
+                    x={lbx + lbw / 2}
+                    y={lby + lbh / 2}
                     textAnchor="middle"
                     dominantBaseline="middle"
-                    fontSize={Math.max(8.5, Math.min(11, bw / 10))}
+                    fontSize={Math.max(8.5, Math.min(11, lbw / 10))}
                     fontWeight={600}
                     fill={isDark ? '#cbd5e1' : '#334155'}
                   >
                     F{below.floor}: {below.label}
                   </text>
                 )}
+              </g>
+            );
+          })}
+
+          {/* 2D Door, Doorless Opening & Window Symbols (rendered above room borders so shared walls open cleanly) */}
+          {orderedBlocks.map((block) => {
+            const doors = getBlockDoors(block).filter((d) => d.enabled);
+            const windows = getBlockWindows(block).filter((w) => w.enabled);
+            if (doors.length === 0 && windows.length === 0) return null;
+
+            const tpl = TEMPLATE_BY_TYPE[block.type];
+            const bx = block.xFt * pxPerFt;
+            const by = block.yFt * pxPerFt;
+            const bw = block.widthFt * pxPerFt;
+            const bh = block.depthFt * pxPerFt;
+            const hasOverlap =
+              preventOverlap &&
+              blocks.some(
+                (other) =>
+                  other.id !== block.id &&
+                  blocksShouldAvoidOverlap(block.type, other.type) &&
+                  blocksOverlap(block, other)
+              );
+            const outOfPlot = designMode === 'plot' && !isBlockInsidePlot(block, plot);
+            const stroke = hasOverlap || outOfPlot ? '#ef4444' : isDark ? tpl.strokeDark : tpl.strokeLight;
+
+            return (
+              <g key={`openings-${block.id}`} pointerEvents="none">
+                {doors.map((door, dIdx) => {
+                  const isHorizWall = door.wall === 'top' || door.wall === 'bottom';
+                  const wallPx = isHorizWall ? bw : bh;
+                  const doorWPx = Math.min(
+                    door.widthFt * pxPerFt,
+                    door.type === 'opening' ? wallPx : wallPx * 0.96
+                  );
+                  const startPx = Math.max(0, wallPx - doorWPx) * door.offsetRatio;
+                  const half = doorWPx / 2;
+
+                  let transform = '';
+                  if (door.wall === 'top') {
+                    transform = `translate(${bx + startPx}, ${by})`;
+                  } else if (door.wall === 'bottom') {
+                    transform = `translate(${bx + startPx}, ${by + bh}) scale(1, -1)`;
+                  } else if (door.wall === 'left') {
+                    transform = `translate(${bx}, ${by + startPx}) rotate(90) scale(1, -1)`;
+                  } else {
+                    transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
+                  }
+
+                  if (door.type === 'opening') {
+                    const showJambTicks = doorWPx < wallPx - 2;
+                    return (
+                      <g key={door.id || `door-${dIdx}`} transform={transform} pointerEvents="none">
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={doorWPx}
+                          y2={0}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={4}
+                        />
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={doorWPx}
+                          y2={0}
+                          stroke={stroke}
+                          strokeWidth={1.15}
+                          strokeDasharray="4 3"
+                          opacity={0.68}
+                        />
+                        {showJambTicks && (
+                          <>
+                            <line x1={0} y1={-2.5} x2={0} y2={2.5} stroke={stroke} strokeWidth={1.6} opacity={0.85} />
+                            <line x1={doorWPx} y1={-2.5} x2={doorWPx} y2={2.5} stroke={stroke} strokeWidth={1.6} opacity={0.85} />
+                          </>
+                        )}
+                      </g>
+                    );
+                  }
+
+                  return (
+                    <g key={door.id || `door-${dIdx}`} transform={transform} pointerEvents="none" opacity={0.78}>
+                      <line
+                        x1={0}
+                        y1={0}
+                        x2={doorWPx}
+                        y2={0}
+                        stroke={isDark ? '#0f172a' : '#ffffff'}
+                        strokeWidth={3.6}
+                      />
+                      <line x1={0} y1={-2} x2={0} y2={2} stroke={stroke} strokeWidth={1.6} />
+                      <line x1={doorWPx} y1={-2} x2={doorWPx} y2={2} stroke={stroke} strokeWidth={1.6} />
+
+                      {door.type === 'single' ? (
+                        <>
+                          <line x1={0} y1={0} x2={0} y2={doorWPx} stroke={stroke} strokeWidth={1.5} />
+                          <path
+                            d={`M 0 ${doorWPx} A ${doorWPx} ${doorWPx} 0 0 0 ${doorWPx} 0`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <line x1={0} y1={0} x2={0} y2={half} stroke={stroke} strokeWidth={1.5} />
+                          <path
+                            d={`M 0 ${half} A ${half} ${half} 0 0 0 ${half} 0`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                          <line x1={doorWPx} y1={0} x2={doorWPx} y2={half} stroke={stroke} strokeWidth={1.5} />
+                          <path
+                            d={`M ${doorWPx} ${half} A ${half} ${half} 0 0 1 ${half} 0`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {windows.map((win, wIdx) => {
+                  const isHorizWall = win.wall === 'top' || win.wall === 'bottom';
+                  const wallPx = isHorizWall ? bw : bh;
+                  const winWPx = Math.min(win.widthFt * pxPerFt, wallPx * 0.96);
+                  const startPx = Math.max(0, wallPx - winWPx) * win.offsetRatio;
+
+                  let transform = '';
+                  if (win.wall === 'top') {
+                    transform = `translate(${bx + startPx}, ${by})`;
+                  } else if (win.wall === 'bottom') {
+                    transform = `translate(${bx + startPx}, ${by + bh})`;
+                  } else if (win.wall === 'left') {
+                    transform = `translate(${bx}, ${by + startPx}) rotate(90)`;
+                  } else {
+                    transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
+                  }
+
+                  const glassStroke = isDark ? '#38bdf8' : '#0284c7';
+                  const isOpenWin = Boolean(win.isOpen);
+                  const leafOutSign = win.wall === 'top' || win.wall === 'left' ? -1 : 1;
+                  const sashLen = Math.min(14, win.type === 'split' ? winWPx * 0.48 : winWPx * 0.72);
+                  return (
+                    <g key={win.id || `win-${wIdx}`} transform={transform} pointerEvents="none" opacity={0.88}>
+                      <rect
+                        x={0}
+                        y={-2.5}
+                        width={winWPx}
+                        height={5}
+                        fill={isOpenWin ? (isDark ? '#0f172a' : '#ffffff') : isDark ? '#0c4a6e' : '#e0f2fe'}
+                        stroke={glassStroke}
+                        strokeWidth={1.2}
+                        strokeDasharray={isOpenWin ? '3 2' : undefined}
+                      />
+                      {!isOpenWin && (
+                        <line x1={0} y1={0} x2={winWPx} y2={0} stroke={glassStroke} strokeWidth={1.1} />
+                      )}
+                      {!isOpenWin && win.type === 'split' && (
+                        <line
+                          x1={winWPx / 2}
+                          y1={-2.5}
+                          x2={winWPx / 2}
+                          y2={2.5}
+                          stroke={glassStroke}
+                          strokeWidth={1.5}
+                        />
+                      )}
+                      {isOpenWin && win.type === 'single' && (
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={sashLen * 0.5}
+                          y2={leafOutSign * sashLen * 0.86}
+                          stroke={glassStroke}
+                          strokeWidth={1.6}
+                        />
+                      )}
+                      {isOpenWin && win.type === 'split' && (
+                        <>
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={sashLen * 0.45}
+                            y2={leafOutSign * sashLen * 0.86}
+                            stroke={glassStroke}
+                            strokeWidth={1.6}
+                          />
+                          <line
+                            x1={winWPx}
+                            y1={0}
+                            x2={winWPx - sashLen * 0.45}
+                            y2={leafOutSign * sashLen * 0.86}
+                            stroke={glassStroke}
+                            strokeWidth={1.6}
+                          />
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
               </g>
             );
           })}
@@ -862,6 +1109,214 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
             );
           })}
 
+          {/* 2D Door, Doorless Opening & Window Symbols (rendered above room borders so shared walls open cleanly) */}
+          {orderedBlocks.map((block) => {
+            const doors = getBlockDoors(block).filter((d) => d.enabled);
+            const windows = getBlockWindows(block).filter((w) => w.enabled);
+            if (doors.length === 0 && windows.length === 0) return null;
+
+            const tpl = TEMPLATE_BY_TYPE[block.type];
+            const bx = block.xFt * pxPerFt;
+            const by = block.yFt * pxPerFt;
+            const bw = block.widthFt * pxPerFt;
+            const bh = block.depthFt * pxPerFt;
+            const hasOverlap =
+              preventOverlap &&
+              blocks.some(
+                (other) =>
+                  other.id !== block.id &&
+                  blocksShouldAvoidOverlap(block.type, other.type) &&
+                  blocksOverlap(block, other)
+              );
+            const outOfPlot = designMode === 'plot' && !isBlockInsidePlot(block, plot);
+            const stroke = hasOverlap || outOfPlot ? '#ef4444' : isDark ? tpl.strokeDark : tpl.strokeLight;
+
+            return (
+              <g key={`openings-${block.id}`} pointerEvents="none">
+                {doors.map((door, dIdx) => {
+                  const isHorizWall = door.wall === 'top' || door.wall === 'bottom';
+                  const wallPx = isHorizWall ? bw : bh;
+                  const doorWPx = Math.min(
+                    door.widthFt * pxPerFt,
+                    door.type === 'opening' ? wallPx : wallPx * 0.96
+                  );
+                  const startPx = Math.max(0, wallPx - doorWPx) * door.offsetRatio;
+                  const half = doorWPx / 2;
+
+                  let transform = '';
+                  if (door.wall === 'top') {
+                    transform = `translate(${bx + startPx}, ${by})`;
+                  } else if (door.wall === 'bottom') {
+                    transform = `translate(${bx + startPx}, ${by + bh}) scale(1, -1)`;
+                  } else if (door.wall === 'left') {
+                    transform = `translate(${bx}, ${by + startPx}) rotate(90) scale(1, -1)`;
+                  } else {
+                    transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
+                  }
+
+                  if (door.type === 'opening') {
+                    const showJambTicks = doorWPx < wallPx - 2;
+                    return (
+                      <g key={door.id || `door-${dIdx}`} transform={transform} pointerEvents="none">
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={doorWPx}
+                          y2={0}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={4}
+                        />
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={doorWPx}
+                          y2={0}
+                          stroke={stroke}
+                          strokeWidth={1.15}
+                          strokeDasharray="4 3"
+                          opacity={0.68}
+                        />
+                        {showJambTicks && (
+                          <>
+                            <line x1={0} y1={-2.5} x2={0} y2={2.5} stroke={stroke} strokeWidth={1.6} opacity={0.85} />
+                            <line x1={doorWPx} y1={-2.5} x2={doorWPx} y2={2.5} stroke={stroke} strokeWidth={1.6} opacity={0.85} />
+                          </>
+                        )}
+                      </g>
+                    );
+                  }
+
+                  return (
+                    <g key={door.id || `door-${dIdx}`} transform={transform} pointerEvents="none" opacity={0.78}>
+                      <line
+                        x1={0}
+                        y1={0}
+                        x2={doorWPx}
+                        y2={0}
+                        stroke={isDark ? '#0f172a' : '#ffffff'}
+                        strokeWidth={3.6}
+                      />
+                      <line x1={0} y1={-2} x2={0} y2={2} stroke={stroke} strokeWidth={1.6} />
+                      <line x1={doorWPx} y1={-2} x2={doorWPx} y2={2} stroke={stroke} strokeWidth={1.6} />
+
+                      {door.type === 'single' ? (
+                        <>
+                          <line x1={0} y1={0} x2={0} y2={doorWPx} stroke={stroke} strokeWidth={1.5} />
+                          <path
+                            d={`M 0 ${doorWPx} A ${doorWPx} ${doorWPx} 0 0 0 ${doorWPx} 0`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <line x1={0} y1={0} x2={0} y2={half} stroke={stroke} strokeWidth={1.5} />
+                          <path
+                            d={`M 0 ${half} A ${half} ${half} 0 0 0 ${half} 0`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                          <line x1={doorWPx} y1={0} x2={doorWPx} y2={half} stroke={stroke} strokeWidth={1.5} />
+                          <path
+                            d={`M ${doorWPx} ${half} A ${half} ${half} 0 0 1 ${half} 0`}
+                            fill="none"
+                            stroke={stroke}
+                            strokeWidth={1.1}
+                            strokeDasharray="3 2"
+                          />
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
+
+                {windows.map((win, wIdx) => {
+                  const isHorizWall = win.wall === 'top' || win.wall === 'bottom';
+                  const wallPx = isHorizWall ? bw : bh;
+                  const winWPx = Math.min(win.widthFt * pxPerFt, wallPx * 0.96);
+                  const startPx = Math.max(0, wallPx - winWPx) * win.offsetRatio;
+
+                  let transform = '';
+                  if (win.wall === 'top') {
+                    transform = `translate(${bx + startPx}, ${by})`;
+                  } else if (win.wall === 'bottom') {
+                    transform = `translate(${bx + startPx}, ${by + bh})`;
+                  } else if (win.wall === 'left') {
+                    transform = `translate(${bx}, ${by + startPx}) rotate(90)`;
+                  } else {
+                    transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
+                  }
+
+                  const glassStroke = isDark ? '#38bdf8' : '#0284c7';
+                  const isOpenWin = Boolean(win.isOpen);
+                  const leafOutSign = win.wall === 'top' || win.wall === 'left' ? -1 : 1;
+                  const sashLen = Math.min(14, win.type === 'split' ? winWPx * 0.48 : winWPx * 0.72);
+                  return (
+                    <g key={win.id || `win-${wIdx}`} transform={transform} pointerEvents="none" opacity={0.88}>
+                      <rect
+                        x={0}
+                        y={-2.5}
+                        width={winWPx}
+                        height={5}
+                        fill={isOpenWin ? (isDark ? '#0f172a' : '#ffffff') : isDark ? '#0c4a6e' : '#e0f2fe'}
+                        stroke={glassStroke}
+                        strokeWidth={1.2}
+                        strokeDasharray={isOpenWin ? '3 2' : undefined}
+                      />
+                      {!isOpenWin && (
+                        <line x1={0} y1={0} x2={winWPx} y2={0} stroke={glassStroke} strokeWidth={1.1} />
+                      )}
+                      {!isOpenWin && win.type === 'split' && (
+                        <line
+                          x1={winWPx / 2}
+                          y1={-2.5}
+                          x2={winWPx / 2}
+                          y2={2.5}
+                          stroke={glassStroke}
+                          strokeWidth={1.5}
+                        />
+                      )}
+                      {isOpenWin && win.type === 'single' && (
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={sashLen * 0.5}
+                          y2={leafOutSign * sashLen * 0.86}
+                          stroke={glassStroke}
+                          strokeWidth={1.6}
+                        />
+                      )}
+                      {isOpenWin && win.type === 'split' && (
+                        <>
+                          <line
+                            x1={0}
+                            y1={0}
+                            x2={sashLen * 0.45}
+                            y2={leafOutSign * sashLen * 0.86}
+                            stroke={glassStroke}
+                            strokeWidth={1.6}
+                          />
+                          <line
+                            x1={winWPx}
+                            y1={0}
+                            x2={winWPx - sashLen * 0.45}
+                            y2={leafOutSign * sashLen * 0.86}
+                            stroke={glassStroke}
+                            strokeWidth={1.6}
+                          />
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+
           {/* Room Blocks (rooms first, vehicles layered on top) */}
           {orderedBlocks.map((block) => {
             const tpl = TEMPLATE_BY_TYPE[block.type];
@@ -877,14 +1332,31 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                 (other) =>
                   other.id !== block.id &&
                   blocksShouldAvoidOverlap(block.type, other.type) &&
-                  rectsOverlap(block, other)
+                  blocksOverlap(block, other)
               );
-            const outOfPlot = designMode === 'plot' && !isInsidePlot(block, plot);
+            const outOfPlot = designMode === 'plot' && !isBlockInsidePlot(block, plot);
             const hasWarning = hasOverlap || outOfPlot;
 
             const fill = block.color || (isDark ? tpl.fillDark : tpl.fillLight);
             const stroke = hasWarning ? '#ef4444' : isDark ? tpl.strokeDark : tpl.strokeLight;
-            const areaSqFt = block.widthFt * block.depthFt;
+            const areaSqFt = getBlockAreaSqFt(block);
+            const worldParts = getBlockWorldParts(block);
+            const isMerged = worldParts.length > 1;
+            const labelRect = getBlockPrimaryLabelRect(block);
+            const lx = labelRect.xFt * pxPerFt;
+            const ly = labelRect.yFt * pxPerFt;
+            const lw = labelRect.widthFt * pxPerFt;
+            const lh = labelRect.depthFt * pxPerFt;
+            const rectFillOpacity =
+              block.type === 'open_to_sky'
+                ? 0.55
+                : block.type === 'stair_closure'
+                  ? 0.78
+                  : block.type === 'decor_kitchen_l'
+                    ? 0.14
+                    : isDecorBlock(block.type)
+                      ? 0.32
+                      : 0.9;
 
             return (
               <g
@@ -925,27 +1397,41 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                 }}
                 style={{ cursor: block.locked ? 'pointer' : 'move' }}
               >
-                <rect
-                  x={bx}
-                  y={by}
-                  width={bw}
-                  height={bh}
-                  fill={fill}
-                  fillOpacity={
-                    block.type === 'open_to_sky'
-                      ? 0.55
-                      : block.type === 'stair_closure'
-                        ? 0.78
-                        : block.type === 'decor_kitchen_l'
-                          ? 0.14
-                          : isDecorBlock(block.type)
-                            ? 0.32
-                            : 0.9
-                  }
-                  stroke={stroke}
-                  strokeWidth={isSelected ? 2.8 : 1.8}
-                  strokeDasharray={hasWarning ? '5 3' : block.type === 'open_to_sky' ? '6 4' : undefined}
-                />
+                {isMerged ? (
+                  <>
+                    {worldParts.map((part, pIdx) => (
+                      <rect
+                        key={pIdx}
+                        x={part.xFt * pxPerFt}
+                        y={part.yFt * pxPerFt}
+                        width={part.widthFt * pxPerFt}
+                        height={part.depthFt * pxPerFt}
+                        fill={fill}
+                        fillOpacity={rectFillOpacity}
+                      />
+                    ))}
+                    <path
+                      d={getBlockUnionSvgPath(block, pxPerFt)}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={isSelected ? 2.8 : 1.8}
+                      strokeDasharray={hasWarning ? '5 3' : block.type === 'open_to_sky' ? '6 4' : undefined}
+                      strokeLinejoin="round"
+                    />
+                  </>
+                ) : (
+                  <rect
+                    x={bx}
+                    y={by}
+                    width={bw}
+                    height={bh}
+                    fill={fill}
+                    fillOpacity={rectFillOpacity}
+                    stroke={stroke}
+                    strokeWidth={isSelected ? 2.8 : 1.8}
+                    strokeDasharray={hasWarning ? '5 3' : block.type === 'open_to_sky' ? '6 4' : undefined}
+                  />
+                )}
 
                 {/* Double-height hall & Open-to-sky architectural cross */}
                 {(block.type === 'double_height_hall' || block.type === 'open_to_sky') && (
@@ -1081,6 +1567,237 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                   </>
                 )}
 
+                {/* Grill Wall 2D bars + posts cue + expanded hit target */}
+                {block.type === 'grill_wall' && (() => {
+                  const isHoriz = bw >= bh;
+                  const lenPx = isHoriz ? bw : bh;
+                  const count = Math.max(2, Math.floor(lenPx / 10));
+                  return (
+                    <>
+                      <g pointerEvents="none">
+                        {isHoriz ? (
+                          <>
+                            <line
+                              x1={bx + 2}
+                              y1={by + bh / 2}
+                              x2={bx + bw - 2}
+                              y2={by + bh / 2}
+                              stroke={stroke}
+                              strokeWidth={1.3}
+                            />
+                            {Array.from({ length: count + 1 }, (_, gi) => {
+                              const gx = bx + (gi / count) * bw;
+                              return (
+                                <line
+                                  key={gi}
+                                  x1={gx}
+                                  y1={by + 1}
+                                  x2={gx}
+                                  y2={by + bh - 1}
+                                  stroke={stroke}
+                                  strokeWidth={gi === 0 || gi === count ? 2.2 : 1.1}
+                                />
+                              );
+                            })}
+                          </>
+                        ) : (
+                          <>
+                            <line
+                              x1={bx + bw / 2}
+                              y1={by + 2}
+                              x2={bx + bw / 2}
+                              y2={by + bh - 2}
+                              stroke={stroke}
+                              strokeWidth={1.3}
+                            />
+                            {Array.from({ length: count + 1 }, (_, gi) => {
+                              const gy = by + (gi / count) * bh;
+                              return (
+                                <line
+                                  key={gi}
+                                  x1={bx + 1}
+                                  y1={gy}
+                                  x2={bx + bw - 1}
+                                  y2={gy}
+                                  stroke={stroke}
+                                  strokeWidth={gi === 0 || gi === count ? 2.2 : 1.1}
+                                />
+                              );
+                            })}
+                          </>
+                        )}
+                      </g>
+                      <rect
+                        x={bx - (bw < 12 ? 4 : 0)}
+                        y={by - (bh < 12 ? 4 : 0)}
+                        width={Math.max(bw, 12)}
+                        height={Math.max(bh, 12)}
+                        fill="transparent"
+                      />
+                    </>
+                  );
+                })()}
+
+                {/* Main Gates (Double Swing, Sliding Steel, Pedestrian Wicket) */}
+                {isGateBlock(block.type) && (() => {
+                  const isHoriz = bw >= bh;
+                  const lenPx = isHoriz ? bw : bh;
+                  const thickPx = isHoriz ? bh : bw;
+                  const pillarPx = Math.min(lenPx * 0.16, Math.max(6, thickPx * 1.15));
+                  const innerLen = Math.max(4, lenPx - pillarPx * 2);
+                  const transform = isHoriz
+                    ? `translate(${bx}, ${by + bh / 2})`
+                    : `translate(${bx + bw / 2}, ${by}) rotate(90)`;
+                  const openSwing = Boolean(block.gateOpen);
+
+                  return (
+                    <>
+                      <g transform={transform} pointerEvents="none">
+                        {/* Masonry Left & Right Gate Pillars */}
+                        <rect
+                          x={0}
+                          y={-pillarPx / 2}
+                          width={pillarPx}
+                          height={pillarPx}
+                          rx={1}
+                          fill={stroke}
+                          fillOpacity={0.75}
+                        />
+                        <rect
+                          x={lenPx - pillarPx}
+                          y={-pillarPx / 2}
+                          width={pillarPx}
+                          height={pillarPx}
+                          rx={1}
+                          fill={stroke}
+                          fillOpacity={0.75}
+                        />
+
+                        {block.type === 'gate_sliding' ? (
+                          <>
+                            <line
+                              x1={pillarPx}
+                              y1={-1.5}
+                              x2={lenPx - pillarPx}
+                              y2={-1.5}
+                              stroke={stroke}
+                              strokeDasharray="3 2"
+                              strokeWidth={1.1}
+                            />
+                            <rect
+                              x={openSwing ? pillarPx + innerLen * 0.52 : pillarPx}
+                              y={-2}
+                              width={openSwing ? innerLen * 0.48 : innerLen}
+                              height={4}
+                              fill={stroke}
+                              fillOpacity={0.5}
+                              stroke={stroke}
+                              strokeWidth={1.2}
+                            />
+                            <line
+                              x1={pillarPx + innerLen * 0.25}
+                              y1={4.5}
+                              x2={pillarPx + innerLen * 0.75}
+                              y2={4.5}
+                              stroke={stroke}
+                              strokeWidth={1.2}
+                            />
+                          </>
+                        ) : block.type === 'gate_double' ? (
+                          (() => {
+                            const halfL = innerLen / 2;
+                            return (
+                              <>
+                                {!openSwing && (
+                                  <line
+                                    x1={pillarPx}
+                                    y1={0}
+                                    x2={lenPx - pillarPx}
+                                    y2={0}
+                                    stroke={stroke}
+                                    strokeWidth={2}
+                                  />
+                                )}
+                                <line
+                                  x1={pillarPx}
+                                  y1={0}
+                                  x2={pillarPx + (openSwing ? halfL * 0.35 : 0)}
+                                  y2={openSwing ? -halfL * 0.92 : -halfL}
+                                  stroke={stroke}
+                                  strokeWidth={1.4}
+                                  strokeOpacity={openSwing ? 0.95 : 0.45}
+                                />
+                                <path
+                                  d={`M ${pillarPx} ${-halfL} A ${halfL} ${halfL} 0 0 1 ${pillarPx + halfL} 0`}
+                                  fill="none"
+                                  stroke={stroke}
+                                  strokeDasharray="3 2"
+                                  strokeWidth={1}
+                                  opacity={0.75}
+                                />
+                                <line
+                                  x1={lenPx - pillarPx}
+                                  y1={0}
+                                  x2={lenPx - pillarPx - (openSwing ? halfL * 0.35 : 0)}
+                                  y2={openSwing ? -halfL * 0.92 : -halfL}
+                                  stroke={stroke}
+                                  strokeWidth={1.4}
+                                  strokeOpacity={openSwing ? 0.95 : 0.45}
+                                />
+                                <path
+                                  d={`M ${lenPx - pillarPx} ${-halfL} A ${halfL} ${halfL} 0 0 0 ${pillarPx + halfL} 0`}
+                                  fill="none"
+                                  stroke={stroke}
+                                  strokeDasharray="3 2"
+                                  strokeWidth={1}
+                                  opacity={0.75}
+                                />
+                              </>
+                            );
+                          })()
+                        ) : (
+                          <>
+                            {!openSwing && (
+                              <line
+                                x1={pillarPx}
+                                y1={0}
+                                x2={lenPx - pillarPx}
+                                y2={0}
+                                stroke={stroke}
+                                strokeWidth={2}
+                              />
+                            )}
+                            <line
+                              x1={pillarPx}
+                              y1={0}
+                              x2={pillarPx + (openSwing ? innerLen * 0.35 : 0)}
+                              y2={openSwing ? -innerLen * 0.92 : -innerLen}
+                              stroke={stroke}
+                              strokeWidth={1.4}
+                              strokeOpacity={openSwing ? 0.95 : 0.45}
+                            />
+                            <path
+                              d={`M ${pillarPx} ${-innerLen} A ${innerLen} ${innerLen} 0 0 1 ${lenPx - pillarPx} 0`}
+                              fill="none"
+                              stroke={stroke}
+                              strokeDasharray="3 2"
+                              strokeWidth={1}
+                              opacity={0.75}
+                            />
+                          </>
+                        )}
+                      </g>
+                      <rect
+                        x={bx - (bw < 12 ? 4 : 0)}
+                        y={by - (bh < 12 ? 4 : 0)}
+                        width={Math.max(bw, 12)}
+                        height={Math.max(bh, 12)}
+                        fill="transparent"
+                      />
+                    </>
+                  );
+                })()}
+
                 {/* Staircase geometry */}
                 {block.type === 'staircase' && (
                   <StaircaseSvg
@@ -1136,23 +1853,157 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
 
                 {/* Furniture, bath fixtures & garden decor symbols */}
                 {isDecorBlock(block.type) && (
-                  <DecorSvg
-                    x={bx}
-                    y={by}
-                    width={bw}
-                    height={bh}
-                    type={block.type}
-                    rotation={block.rotation || 0}
-                    strokeColor={stroke}
-                  />
+                  <>
+                    <DecorSvg
+                      x={bx}
+                      y={by}
+                      width={bw}
+                      height={bh}
+                      type={block.type}
+                      rotation={block.rotation || 0}
+                      strokeColor={stroke}
+                    />
+                    {block.type === 'decor_nameplate' && (
+                      <>
+                        <rect
+                          x={bx - (bw < 12 ? 4 : 0)}
+                          y={by - (bh < 12 ? 4 : 0)}
+                          width={Math.max(bw, 12)}
+                          height={Math.max(bh, 12)}
+                          fill="transparent"
+                        />
+                        {Math.max(bw, bh) > 16 && block.label && (() => {
+                          const rot = block.rotation || 0;
+                          const tx =
+                            rot === 90 ? bx - 5 : rot === 270 ? bx + bw + 5 : bx + bw / 2;
+                          const ty =
+                            rot === 180 ? by - 6 : rot === 0 ? by + bh + 10 : by + bh / 2;
+                          const anchor = rot === 90 ? 'end' : rot === 270 ? 'start' : 'middle';
+                          return (
+                            <text
+                              x={tx}
+                              y={ty}
+                              textAnchor={anchor}
+                              dominantBaseline="middle"
+                              fontSize={9.5}
+                              fontWeight={700}
+                              fill={isDark ? '#fcd34d' : '#92400e'}
+                              pointerEvents="none"
+                            >
+                              {block.label.replace(/\|/g, ' · ')}
+                            </text>
+                          );
+                        })()}
+                      </>
+                    )}
+                  </>
                 )}
 
-                {/* Light 2D Door threshold & swing arc(s) */}
-                {block.door?.enabled && (() => {
-                  const door = block.door;
+                {/* Labels */}
+                {lw > 34 && lh > 26 && (
+                  <g pointerEvents="none">
+                    <text
+                      x={lx + lw / 2}
+                      y={ly + lh / 2 - (lh > 54 ? 6 : 0)}
+                      textAnchor="middle"
+                      dominantBaseline="middle"
+                      fontSize={Math.max(9, Math.min(13, lw / 9))}
+                      fontWeight={700}
+                      fill={isDark ? '#f8fafc' : '#0f172a'}
+                    >
+                      {block.label}
+                    </text>
+                    {lh > 46 && (
+                      <text
+                        x={lx + lw / 2}
+                        y={ly + lh / 2 + 10}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={10}
+                        fontWeight={600}
+                        fill={isDark ? '#cbd5e1' : '#334155'}
+                      >
+                        {isMerged
+                          ? `Merged (${worldParts.length} parts)`
+                          : `${formatLength(block.widthFt, unit, false)} × ${formatLength(block.depthFt, unit)}`}
+                      </text>
+                    )}
+                    {!isNonAreaOverlayBlock(block.type) && lh > 68 && lw > 64 && (
+                      <text
+                        x={lx + lw / 2}
+                        y={ly + lh / 2 + 23}
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                        fontSize={9}
+                        fill={isDark ? '#94a3b8' : '#64748b'}
+                      >
+                        {formatArea(areaSqFt, unit)}
+                      </text>
+                    )}
+                  </g>
+                )}
+
+                {hasWarning && lw > 50 && (
+                  <text
+                    x={lx + 5}
+                    y={ly + 12}
+                    fontSize={9}
+                    fontWeight={700}
+                    fill="#ef4444"
+                    pointerEvents="none"
+                  >
+                    {outOfPlot ? 'OUTSIDE PLOT' : 'OVERLAP'}
+                  </text>
+                )}
+
+                {block.locked && lw > 20 && lh > 18 && (
+                  <g transform={`translate(${lx + lw - 15}, ${ly + 5})`} pointerEvents="none">
+                    <rect x={0} y={0} width={11} height={11} rx={2.5} fill={isDark ? '#0f172a' : '#ffffff'} fillOpacity={0.85} />
+                    <path
+                      d="M3.5 5V3.8a2 2 0 1 1 4 0V5M2.8 5h5.4v4H2.8z"
+                      fill="none"
+                      stroke="#d97706"
+                      strokeWidth={1.15}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </g>
+                )}
+              </g>
+            );
+          })}
+
+          {/* 2D Door, Doorless Opening & Window Symbols (rendered above room borders so shared walls open cleanly) */}
+          {orderedBlocks.map((block) => {
+            const doors = getBlockDoors(block).filter((d) => d.enabled);
+            const windows = getBlockWindows(block).filter((w) => w.enabled);
+            if (doors.length === 0 && windows.length === 0) return null;
+
+            const tpl = TEMPLATE_BY_TYPE[block.type];
+            const bx = block.xFt * pxPerFt;
+            const by = block.yFt * pxPerFt;
+            const bw = block.widthFt * pxPerFt;
+            const bh = block.depthFt * pxPerFt;
+            const hasOverlap =
+              preventOverlap &&
+              blocks.some(
+                (other) =>
+                  other.id !== block.id &&
+                  blocksShouldAvoidOverlap(block.type, other.type) &&
+                  blocksOverlap(block, other)
+              );
+            const outOfPlot = designMode === 'plot' && !isBlockInsidePlot(block, plot);
+            const stroke = hasOverlap || outOfPlot ? '#ef4444' : isDark ? tpl.strokeDark : tpl.strokeLight;
+
+            return (
+              <g key={`openings-${block.id}`} pointerEvents="none">
+                {doors.map((door, dIdx) => {
                   const isHorizWall = door.wall === 'top' || door.wall === 'bottom';
                   const wallPx = isHorizWall ? bw : bh;
-                  const doorWPx = Math.min(door.widthFt * pxPerFt, wallPx * 0.96);
+                  const doorWPx = Math.min(
+                    door.widthFt * pxPerFt,
+                    door.type === 'opening' ? wallPx : wallPx * 0.96
+                  );
                   const startPx = Math.max(0, wallPx - doorWPx) * door.offsetRatio;
                   const half = doorWPx / 2;
 
@@ -1167,16 +2018,47 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                     transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
                   }
 
+                  if (door.type === 'opening') {
+                    const showJambTicks = doorWPx < wallPx - 2;
+                    return (
+                      <g key={door.id || `door-${dIdx}`} transform={transform} pointerEvents="none">
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={doorWPx}
+                          y2={0}
+                          stroke={isDark ? '#0f172a' : '#ffffff'}
+                          strokeWidth={4}
+                        />
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={doorWPx}
+                          y2={0}
+                          stroke={stroke}
+                          strokeWidth={1.15}
+                          strokeDasharray="4 3"
+                          opacity={0.68}
+                        />
+                        {showJambTicks && (
+                          <>
+                            <line x1={0} y1={-2.5} x2={0} y2={2.5} stroke={stroke} strokeWidth={1.6} opacity={0.85} />
+                            <line x1={doorWPx} y1={-2.5} x2={doorWPx} y2={2.5} stroke={stroke} strokeWidth={1.6} opacity={0.85} />
+                          </>
+                        )}
+                      </g>
+                    );
+                  }
+
                   return (
-                    <g transform={transform} pointerEvents="none" opacity={0.72}>
-                      {/* Threshold opening highlight */}
+                    <g key={door.id || `door-${dIdx}`} transform={transform} pointerEvents="none" opacity={0.78}>
                       <line
                         x1={0}
                         y1={0}
                         x2={doorWPx}
                         y2={0}
                         stroke={isDark ? '#0f172a' : '#ffffff'}
-                        strokeWidth={3.2}
+                        strokeWidth={3.6}
                       />
                       <line x1={0} y1={-2} x2={0} y2={2} stroke={stroke} strokeWidth={1.6} />
                       <line x1={doorWPx} y1={-2} x2={doorWPx} y2={2} stroke={stroke} strokeWidth={1.6} />
@@ -1214,123 +2096,87 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       )}
                     </g>
                   );
-                })()}
+                })}
 
-                {/* Light 2D Window architectural glazing symbols */}
-                {getBlockWindows(block)
-                  .filter((w) => w.enabled)
-                  .map((win, wIdx) => {
-                    const isHorizWall = win.wall === 'top' || win.wall === 'bottom';
-                    const wallPx = isHorizWall ? bw : bh;
-                    const winWPx = Math.min(win.widthFt * pxPerFt, wallPx * 0.96);
-                    const startPx = Math.max(0, wallPx - winWPx) * win.offsetRatio;
+                {windows.map((win, wIdx) => {
+                  const isHorizWall = win.wall === 'top' || win.wall === 'bottom';
+                  const wallPx = isHorizWall ? bw : bh;
+                  const winWPx = Math.min(win.widthFt * pxPerFt, wallPx * 0.96);
+                  const startPx = Math.max(0, wallPx - winWPx) * win.offsetRatio;
 
-                    let transform = '';
-                    if (win.wall === 'top') {
-                      transform = `translate(${bx + startPx}, ${by})`;
-                    } else if (win.wall === 'bottom') {
-                      transform = `translate(${bx + startPx}, ${by + bh})`;
-                    } else if (win.wall === 'left') {
-                      transform = `translate(${bx}, ${by + startPx}) rotate(90)`;
-                    } else {
-                      transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
-                    }
+                  let transform = '';
+                  if (win.wall === 'top') {
+                    transform = `translate(${bx + startPx}, ${by})`;
+                  } else if (win.wall === 'bottom') {
+                    transform = `translate(${bx + startPx}, ${by + bh})`;
+                  } else if (win.wall === 'left') {
+                    transform = `translate(${bx}, ${by + startPx}) rotate(90)`;
+                  } else {
+                    transform = `translate(${bx + bw}, ${by + startPx}) rotate(90)`;
+                  }
 
-                    const glassStroke = isDark ? '#38bdf8' : '#0284c7';
-                    return (
-                      <g key={win.id || wIdx} transform={transform} pointerEvents="none" opacity={0.82}>
-                        <rect
-                          x={0}
-                          y={-2.5}
-                          width={winWPx}
-                          height={5}
-                          fill={isDark ? '#0c4a6e' : '#e0f2fe'}
-                          stroke={glassStroke}
-                          strokeWidth={1.2}
-                        />
+                  const glassStroke = isDark ? '#38bdf8' : '#0284c7';
+                  const isOpenWin = Boolean(win.isOpen);
+                  const leafOutSign = win.wall === 'top' || win.wall === 'left' ? -1 : 1;
+                  const sashLen = Math.min(14, win.type === 'split' ? winWPx * 0.48 : winWPx * 0.72);
+                  return (
+                    <g key={win.id || `win-${wIdx}`} transform={transform} pointerEvents="none" opacity={0.88}>
+                      <rect
+                        x={0}
+                        y={-2.5}
+                        width={winWPx}
+                        height={5}
+                        fill={isOpenWin ? (isDark ? '#0f172a' : '#ffffff') : isDark ? '#0c4a6e' : '#e0f2fe'}
+                        stroke={glassStroke}
+                        strokeWidth={1.2}
+                        strokeDasharray={isOpenWin ? '3 2' : undefined}
+                      />
+                      {!isOpenWin && (
                         <line x1={0} y1={0} x2={winWPx} y2={0} stroke={glassStroke} strokeWidth={1.1} />
-                        {win.type === 'split' && (
+                      )}
+                      {!isOpenWin && win.type === 'split' && (
+                        <line
+                          x1={winWPx / 2}
+                          y1={-2.5}
+                          x2={winWPx / 2}
+                          y2={2.5}
+                          stroke={glassStroke}
+                          strokeWidth={1.5}
+                        />
+                      )}
+                      {isOpenWin && win.type === 'single' && (
+                        <line
+                          x1={0}
+                          y1={0}
+                          x2={sashLen * 0.5}
+                          y2={leafOutSign * sashLen * 0.86}
+                          stroke={glassStroke}
+                          strokeWidth={1.6}
+                        />
+                      )}
+                      {isOpenWin && win.type === 'split' && (
+                        <>
                           <line
-                            x1={winWPx / 2}
-                            y1={-2.5}
-                            x2={winWPx / 2}
-                            y2={2.5}
+                            x1={0}
+                            y1={0}
+                            x2={sashLen * 0.45}
+                            y2={leafOutSign * sashLen * 0.86}
                             stroke={glassStroke}
-                            strokeWidth={1.5}
+                            strokeWidth={1.6}
                           />
-                        )}
-                      </g>
-                    );
-                  })}
-
-                {/* Labels */}
-                {bw > 34 && bh > 26 && (
-                  <g pointerEvents="none">
-                    <text
-                      x={bx + bw / 2}
-                      y={by + bh / 2 - (bh > 54 ? 6 : 0)}
-                      textAnchor="middle"
-                      dominantBaseline="middle"
-                      fontSize={Math.max(9, Math.min(13, bw / 9))}
-                      fontWeight={700}
-                      fill={isDark ? '#f8fafc' : '#0f172a'}
-                    >
-                      {block.label}
-                    </text>
-                    {bh > 46 && (
-                      <text
-                        x={bx + bw / 2}
-                        y={by + bh / 2 + 10}
-                        textAnchor="middle"
-                        dominantBaseline="middle"
-                        fontSize={10}
-                        fontWeight={600}
-                        fill={isDark ? '#cbd5e1' : '#334155'}
-                      >
-                        {formatLength(block.widthFt, unit, false)} × {formatLength(block.depthFt, unit)}
-                      </text>
-                    )}
-                    {!isNonAreaOverlayBlock(block.type) && bh > 68 && bw > 64 && (
-                      <text
-                        x={bx + bw / 2}
-                        y={by + bh / 2 + 23}
-                        textAnchor="middle"
-                        dominantBaseline="middle"
-                        fontSize={9}
-                        fill={isDark ? '#94a3b8' : '#64748b'}
-                      >
-                        {formatArea(areaSqFt, unit)}
-                      </text>
-                    )}
-                  </g>
-                )}
-
-                {hasWarning && bw > 50 && (
-                  <text
-                    x={bx + 5}
-                    y={by + 12}
-                    fontSize={9}
-                    fontWeight={700}
-                    fill="#ef4444"
-                    pointerEvents="none"
-                  >
-                    {outOfPlot ? 'OUTSIDE PLOT' : 'OVERLAP'}
-                  </text>
-                )}
-
-                {block.locked && bw > 20 && bh > 18 && (
-                  <g transform={`translate(${bx + bw - 15}, ${by + 5})`} pointerEvents="none">
-                    <rect x={0} y={0} width={11} height={11} rx={2.5} fill={isDark ? '#0f172a' : '#ffffff'} fillOpacity={0.85} />
-                    <path
-                      d="M3.5 5V3.8a2 2 0 1 1 4 0V5M2.8 5h5.4v4H2.8z"
-                      fill="none"
-                      stroke="#d97706"
-                      strokeWidth={1.15}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </g>
-                )}
+                          <line
+                            x1={winWPx}
+                            y1={0}
+                            x2={winWPx - sashLen * 0.45}
+                            y2={leafOutSign * sashLen * 0.86}
+                            stroke={glassStroke}
+                            strokeWidth={1.6}
+                          />
+                        </>
+                      )}
+                    </g>
+                  );
+                })}
               </g>
             );
           })}

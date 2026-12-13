@@ -12,10 +12,14 @@ export type WallThicknessIn = 5 | 10;
 
 export type DoorWall = 'top' | 'bottom' | 'left' | 'right';
 
-export type DoorType = 'single' | 'split';
+export type DoorType = 'single' | 'split' | 'opening';
+
+export type WindowType = 'single' | 'split';
 
 export interface BlockDoorConfig {
+  id?: string;
   enabled: boolean;
+  isOpen?: boolean;
   wall: DoorWall;
   type: DoorType;
   widthFt: number;
@@ -27,8 +31,9 @@ export interface BlockDoorConfig {
 export interface BlockWindowConfig {
   id?: string;
   enabled: boolean;
+  isOpen?: boolean;
   wall: DoorWall;
-  type: DoorType;
+  type: WindowType;
   widthFt: number;
   heightFt: number;
   sillHeightFt: number;
@@ -36,11 +41,41 @@ export interface BlockWindowConfig {
   offsetRatio: number;
 }
 
+export type SuiteAlign = 'start' | 'center' | 'end';
+
+export type WashroomConfigKind = 'attached_bath' | 'common_bath' | 'bath_plus_shower';
+
+export type WardrobeConfigKind = 'hinged' | 'sliding' | 'walk_in' | 'open_shelves';
+
+export interface AttachedWashroomConfig {
+  enabled: boolean;
+  side: DoorWall;
+  align: SuiteAlign;
+  config: WashroomConfigKind;
+  spanFt: number;
+  depthFt: number;
+  heightFt?: number;
+  doors?: BlockDoorConfig[];
+}
+
+export interface AttachedWardrobeConfig {
+  enabled: boolean;
+  side: DoorWall;
+  align: SuiteAlign;
+  config: WardrobeConfigKind;
+  spanFt: number;
+  depthFt: number;
+  heightFt?: number;
+  doors?: BlockDoorConfig[];
+}
+
 export type RoadFacing = 'south' | 'north' | 'east' | 'west';
 
 export type RoomBlockType =
   | 'bedroom'
   | 'master_bedroom'
+  | 'master_suite'
+  | 'master_suite_walkin'
   | 'kitchen'
   | 'hall'
   | 'dining'
@@ -60,6 +95,10 @@ export type RoomBlockType =
   | 'custom'
   | 'garden'
   | 'boundary_wall'
+  | 'grill_wall'
+  | 'gate_double'
+  | 'gate_sliding'
+  | 'gate_wicket'
   | 'open_to_sky'
   | 'car_hatchback'
   | 'car_sedan'
@@ -80,7 +119,15 @@ export type RoomBlockType =
   | 'decor_tree'
   | 'decor_grass'
   | 'decor_plant'
-  | 'decor_flowers';
+  | 'decor_flowers'
+  | 'decor_nameplate';
+
+export interface BlockPart {
+  dxFt: number;
+  dyFt: number;
+  widthFt: number;
+  depthFt: number;
+}
 
 export interface FloorBlock {
   id: string;
@@ -92,14 +139,20 @@ export interface FloorBlock {
   widthFt: number;
   depthFt: number;
   heightFt?: number;
+  mountHeightFt?: number;
+  gateOpen?: boolean;
   rotation: 0 | 90 | 180 | 270;
   color?: string;
+  parts?: BlockPart[];
   stairVariant?: StairVariant;
   stairDirection?: StairDirection;
   wallThicknessIn?: WallThicknessIn;
   door?: BlockDoorConfig;
+  doors?: BlockDoorConfig[];
   window?: BlockWindowConfig;
   windows?: BlockWindowConfig[];
+  attachedWashroom?: AttachedWashroomConfig;
+  attachedWardrobe?: AttachedWardrobeConfig;
   locked?: boolean;
   notes?: string;
 }

@@ -1,4 +1,5 @@
 import type { FloorPlanData, MeasurementUnit } from '../types/floor';
+import { getBlockAreaSqFt } from './mergeGeometry';
 import { areaFromSqFt, fromFeet } from './units';
 
 const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
@@ -30,7 +31,7 @@ export function exportScheduleCsv(title: string, unit: MeasurementUnit, data: Fl
   const rows = data.blocks.map((b) => {
     const w = fromFeet(b.widthFt, unit);
     const d = fromFeet(b.depthFt, unit);
-    const area = areaFromSqFt(b.widthFt * b.depthFt, unit);
+    const area = areaFromSqFt(getBlockAreaSqFt(b), unit);
     return [
       b.label,
       b.type,

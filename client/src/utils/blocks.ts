@@ -379,6 +379,74 @@ export const BLOCK_TEMPLATES: BlockTemplate[] = [
     description: '5-inch or 10-inch perimeter or partition boundary wall',
   },
   {
+    type: 'grill_wall',
+    label: 'Grill Wall (Open Metal)',
+    shortTag: 'GRILL',
+    category: 'outdoor',
+    defaultWidthFt: 12,
+    defaultDepthFt: Number((5 / 12).toFixed(4)),
+    defaultHeightFt: 6.0,
+    minWidthFt: Number((5 / 12).toFixed(4)),
+    minDepthFt: Number((5 / 12).toFixed(4)),
+    fillLight: '#e2e8f0',
+    fillDark: '#1e293b',
+    strokeLight: '#0f172a',
+    strokeDark: '#94a3b8',
+    badgeColor: '#0f172a',
+    description: 'Boundary / balcony wall with dwarf plinth, pillars, and open steel grill bars in 3D',
+  },
+  {
+    type: 'gate_double',
+    label: 'Main Gate (Double Swing)',
+    shortTag: 'GATE 2X',
+    category: 'outdoor',
+    defaultWidthFt: 12,
+    defaultDepthFt: Number((10 / 12).toFixed(4)),
+    defaultHeightFt: 6.5,
+    minWidthFt: Number((10 / 12).toFixed(4)),
+    minDepthFt: Number((10 / 12).toFixed(4)),
+    fillLight: '#fef3c7',
+    fillDark: '#451a03',
+    strokeLight: '#92400e',
+    strokeDark: '#fbbf24',
+    badgeColor: '#b45309',
+    description: 'Driveway double-leaf main gate with masonry pillars & swing leaves',
+  },
+  {
+    type: 'gate_sliding',
+    label: 'Main Gate (Sliding Steel)',
+    shortTag: 'SLIDE GATE',
+    category: 'outdoor',
+    defaultWidthFt: 12,
+    defaultDepthFt: Number((10 / 12).toFixed(4)),
+    defaultHeightFt: 6.5,
+    minWidthFt: Number((10 / 12).toFixed(4)),
+    minDepthFt: Number((10 / 12).toFixed(4)),
+    fillLight: '#e2e8f0',
+    fillDark: '#1e293b',
+    strokeLight: '#1e293b',
+    strokeDark: '#94a3b8',
+    badgeColor: '#334155',
+    description: 'Wide horizontal sliding steel main compound gate with track & pillars',
+  },
+  {
+    type: 'gate_wicket',
+    label: 'Pedestrian / Wicket Gate',
+    shortTag: 'WICKET',
+    category: 'outdoor',
+    defaultWidthFt: 4,
+    defaultDepthFt: Number((10 / 12).toFixed(4)),
+    defaultHeightFt: 6.0,
+    minWidthFt: Number((10 / 12).toFixed(4)),
+    minDepthFt: Number((10 / 12).toFixed(4)),
+    fillLight: '#ffedd5',
+    fillDark: '#431407',
+    strokeLight: '#c2410c',
+    strokeDark: '#fb923c',
+    badgeColor: '#ea580c',
+    description: 'Compact single-leaf pedestrian side gate with pillars',
+  },
+  {
     type: 'open_to_sky',
     label: 'Open to Sky (OTS)',
     shortTag: 'OTS',
@@ -714,6 +782,23 @@ export const BLOCK_TEMPLATES: BlockTemplate[] = [
     badgeColor: '#ec4899',
     description: 'Flowering planter bed for entry verandas, balconies & gardens',
   },
+  {
+    type: 'decor_nameplate',
+    label: 'Name Plate',
+    shortTag: 'SIGN',
+    category: 'decor',
+    defaultWidthFt: 2.2,
+    defaultDepthFt: 0.35,
+    defaultHeightFt: 1.0,
+    minWidthFt: 0.8,
+    minDepthFt: 0.25,
+    fillLight: '#fef3c7',
+    fillDark: '#1e293b',
+    strokeLight: '#b45309',
+    strokeDark: '#fbbf24',
+    badgeColor: '#b45309',
+    description: 'Wall-mounted brass & slate house name plate rendered at eye level in 3D',
+  },
 ];
 
 export function isCarBlock(type: RoomBlockType): boolean {
@@ -748,8 +833,13 @@ export function isDecorBlock(type: RoomBlockType): boolean {
     type === 'decor_tree' ||
     type === 'decor_grass' ||
     type === 'decor_plant' ||
-    type === 'decor_flowers'
+    type === 'decor_flowers' ||
+    type === 'decor_nameplate'
   );
+}
+
+export function isGateBlock(type: RoomBlockType): boolean {
+  return type === 'gate_double' || type === 'gate_sliding' || type === 'gate_wicket';
 }
 
 export function isNonAreaOverlayBlock(type: RoomBlockType): boolean {
@@ -759,7 +849,9 @@ export function isNonAreaOverlayBlock(type: RoomBlockType): boolean {
 export function supportsDoor(type: RoomBlockType): boolean {
   return (
     !isNonAreaOverlayBlock(type) &&
+    !isGateBlock(type) &&
     type !== 'boundary_wall' &&
+    type !== 'grill_wall' &&
     type !== 'garden' &&
     type !== 'open_to_sky'
   );
@@ -783,6 +875,16 @@ export const DEFAULT_WINDOW_CONFIG: BlockWindowConfig = {
   sillHeightFt: 3,
   offsetRatio: 0.5,
 };
+
+export function getBlockDoors(block: FloorBlock): BlockDoorConfig[] {
+  if (Array.isArray(block.doors)) {
+    return block.doors;
+  }
+  if (block.door?.enabled) {
+    return [{ ...block.door, id: block.door.id || 'door_1' }];
+  }
+  return [];
+}
 
 export function getBlockWindows(block: FloorBlock): BlockWindowConfig[] {
   if (Array.isArray(block.windows)) {
@@ -861,7 +963,7 @@ export function getTemplateDefaultSizeFt(
       widthFt = variantMeta.recommendedSizeFt.width;
       depthFt = variantMeta.recommendedSizeFt.depth;
     }
-  } else if (type === 'boundary_wall') {
+  } else if (type === 'boundary_wall' || type === 'grill_wall') {
     const thicknessIn = options?.wallThicknessIn || 5;
     depthFt = Number((thicknessIn / 12).toFixed(4));
   }
@@ -896,6 +998,6 @@ export function createBlockFromTemplate(
     ...(tpl.defaultHeightFt ? { heightFt: tpl.defaultHeightFt } : {}),
     rotation: 0,
     ...(type === 'staircase' ? { stairVariant, stairDirection: 'cw' as const } : {}),
-    ...(type === 'boundary_wall' ? { wallThicknessIn } : {}),
+    ...(type === 'boundary_wall' || type === 'grill_wall' ? { wallThicknessIn } : {}),
   };
 }

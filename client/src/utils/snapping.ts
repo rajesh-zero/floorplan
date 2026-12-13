@@ -1,5 +1,6 @@
-import type { FloorBlock, PlotConfig, RoomBlockType, SnapGuide } from '../types/floor';
+import type { BlockPart, FloorBlock, PlotConfig, RoomBlockType, SnapGuide } from '../types/floor';
 import { isDecorBlock, isPersonBlock, isVehicleBlock } from './blocks';
+import { getBlockWorldParts } from './mergeGeometry';
 
 const EPS = 0.001;
 const PARKABLE_SURFACES = new Set<RoomBlockType>(['porch', 'garden', 'open_to_sky', 'entry_veranda']);
@@ -32,6 +33,29 @@ export function rectsOverlap(
   );
 }
 
+export function rectOverlapsBlock(
+  rect: { xFt: number; yFt: number; widthFt: number; depthFt: number },
+  block: FloorBlock
+): boolean {
+  return getBlockWorldParts(block).some((p) => rectsOverlap(rect, p));
+}
+
+export function blocksOverlap(a: FloorBlock, b: FloorBlock): boolean {
+  const partsA = getBlockWorldParts(a);
+  const partsB = getBlockWorldParts(b);
+  for (const pa of partsA) {
+    for (const pb of partsB) {
+      if (rectsOverlap(pa, pb)) return true;
+    }
+  }
+  return false;
+}
+
+export function isBlockInsidePlot(block: FloorBlock, plot: PlotConfig | null): boolean {
+  if (!plot) return true;
+  return getBlockWorldParts(block).every((p) => isInsidePlot(p, plot));
+}
+
 export function isInsidePlot(
   rect: { xFt: number; yFt: number; widthFt: number; depthFt: number },
   plot: PlotConfig | null
@@ -61,6 +85,7 @@ export function snapBlockPosition(params: {
   depthFt: number;
   movingId: string;
   movingType?: RoomBlockType;
+  movingParts?: BlockPart[];
   peers: FloorBlock[];
   referencePeers?: FloorBlock[];
   plot: PlotConfig | null;
@@ -77,6 +102,7 @@ export function snapBlockPosition(params: {
     depthFt,
     movingId,
     movingType,
+    movingParts,
     peers,
     referencePeers = [],
     plot,
@@ -182,14 +208,33 @@ export function snapBlockPosition(params: {
     : others;
 
   if (preventOverlap) {
-    const resolved = resolveSideBySideCollision(snappedX, snappedY, widthFt, depthFt, solidOthers, candidateX, candidateY);
+    const resolved = resolveSideBySideCollision(
+      snappedX,
+      snappedY,
+      widthFt,
+      depthFt,
+      solidOthers,
+      candidateX,
+      candidateY,
+      movingParts
+    );
     snappedX = resolved.xFt;
     snappedY = resolved.yFt;
   }
 
-  const rect = { xFt: snappedX, yFt: snappedY, widthFt, depthFt };
-  const overlaps = preventOverlap && solidOthers.some((p) => rectsOverlap(rect, p));
-  const outOfPlot = !isInsidePlot(rect, plot);
+  const candidateWorldParts =
+    movingParts && movingParts.length > 1
+      ? movingParts.map((p) => ({
+          xFt: snappedX + p.dxFt,
+          yFt: snappedY + p.dyFt,
+          widthFt: p.widthFt,
+          depthFt: p.depthFt,
+        }))
+      : [{ xFt: snappedX, yFt: snappedY, widthFt, depthFt }];
+  const overlaps =
+    preventOverlap &&
+    solidOthers.some((other) => candidateWorldParts.some((cp) => rectOverlapsBlock(cp, other)));
+  const outOfPlot = candidateWorldParts.some((cp) => !isInsidePlot(cp, plot));
 
   const guides: SnapGuide[] = [];
   if (bestXGuide) guides.push(bestXGuide);
@@ -211,13 +256,27 @@ function resolveSideBySideCollision(
   depthFt: number,
   others: FloorBlock[],
   origX: number,
-  origY: number
+  origY: number,
+  movingParts?: BlockPart[]
 ): { xFt: number; yFt: number } {
   let curX = xFt;
   let curY = yFt;
 
+  const findHit = (tx: number, ty: number) => {
+    const parts =
+      movingParts && movingParts.length > 1
+        ? movingParts.map((p) => ({
+            xFt: tx + p.dxFt,
+            yFt: ty + p.dyFt,
+            widthFt: p.widthFt,
+            depthFt: p.depthFt,
+          }))
+        : [{ xFt: tx, yFt: ty, widthFt, depthFt }];
+    return others.find((p) => parts.some((mp) => rectOverlapsBlock(mp, p)));
+  };
+
   for (let pass = 0; pass < 4; pass++) {
-    const hit = others.find((p) => rectsOverlap({ xFt: curX, yFt: curY, widthFt, depthFt }, p));
+    const hit = findHit(curX, curY);
     if (!hit) break;
 
     const candidates = [
@@ -225,9 +284,7 @@ function resolveSideBySideCollision(
       { x: hit.xFt + hit.widthFt, y: curY }, // dock right of hit
       { x: curX, y: hit.yFt - depthFt }, // dock above hit
       { x: curX, y: hit.yFt + hit.depthFt }, // dock below hit
-    ].filter(
-      (c) => !others.some((p) => rectsOverlap({ xFt: c.x, yFt: c.y, widthFt, depthFt }, p))
-    );
+    ].filter((c) => !findHit(c.x, c.y));
 
     if (candidates.length === 0) break;
 
@@ -271,7 +328,7 @@ export function findNextBlockPosition(params: {
 
   for (const c of candidates) {
     const rect = { xFt: c.xFt, yFt: c.yFt, widthFt, depthFt };
-    const overlaps = peers.some((p) => rectsOverlap(rect, p));
+    const overlaps = peers.some((p) => rectOverlapsBlock(rect, p));
     if (!overlaps && (!plot || isInsidePlot(rect, plot))) {
       return c;
     }

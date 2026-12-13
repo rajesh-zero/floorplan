@@ -47,6 +47,12 @@ import type {
 } from '../types/floor';
 import { createBlockFromTemplate, isNonAreaOverlayBlock, type BlockCreateOptions } from '../utils/blocks';
 import { exportCanvasPng, exportCanvasSvg, exportPlanJson, exportScheduleCsv } from '../utils/export';
+import {
+  getBlockAreaSqFt,
+  mergeBlocksIntoOne,
+  scalePartsForResize,
+  splitMergedBlock,
+} from '../utils/mergeGeometry';
 import { findNextBlockPosition, snapBlockPosition } from '../utils/snapping';
 import { areaFromSqFt, formatLength, fromFeet, getDefaultGridStepFt, getUnitSnapPresets } from '../utils/units';
 
@@ -87,6 +93,7 @@ export const DesignerPage: React.FC = () => {
   const [selectedStairVariant, setSelectedStairVariant] = useState<StairVariant>('single');
   const [selectedWallThickness, setSelectedWallThickness] = useState<WallThicknessIn>(5);
   const [viewMode, setViewMode] = useState<'2d' | '3d'>('2d');
+  const [isPlayMode, setIsPlayMode] = useState<boolean>(false);
 
   const [setupOpen, setSetupOpen] = useState<boolean>(true);
   const [hasInitialized, setHasInitialized] = useState<boolean>(false);
@@ -119,6 +126,16 @@ export const DesignerPage: React.FC = () => {
       setToast((cur) => (cur === msg ? null : cur));
     }, 2800);
   }, []);
+
+  const handlePlayModeChange = useCallback((playing: boolean) => {
+    setIsPlayMode(playing);
+    if (playing) {
+      setMobilePanel('none');
+      setMenuOpen(false);
+    }
+  }, []);
+
+  const isFullScreenPlay = viewMode === '3d' && isPlayMode;
 
   const commitPlanChange = useCallback((updater: (prev: FloorPlanData) => FloorPlanData) => {
     setPlanData((prev) => {
@@ -242,7 +259,17 @@ export const DesignerPage: React.FC = () => {
           if (!dragStartSnapshot.current) dragStartSnapshot.current = prev;
           return {
             ...prev,
-            blocks: prev.blocks.map((b) => (b.id === id ? { ...b, ...next } : b)),
+            blocks: prev.blocks.map((b) => {
+              if (b.id !== id) return b;
+              const nextParts = scalePartsForResize(
+                b.parts,
+                b.widthFt,
+                b.depthFt,
+                next.widthFt,
+                next.depthFt
+              );
+              return { ...b, ...next, ...(nextParts ? { parts: nextParts } : {}) };
+            }),
           };
         });
       } else {
@@ -323,6 +350,43 @@ export const DesignerPage: React.FC = () => {
     [commitPlanChange, planData.activeFloor, showToast]
   );
 
+  const handleMergeBlocks = useCallback(
+    (primaryId: string, otherIds: string[]) => {
+      const primary = planData.blocks.find((b) => b.id === primaryId);
+      const others = planData.blocks.filter((b) => otherIds.includes(b.id));
+      if (!primary || others.length === 0) return;
+
+      const merged = mergeBlocksIntoOne(primary, others);
+      const removeIds = new Set(otherIds);
+      commitPlanChange((prev) => ({
+        ...prev,
+        blocks: prev.blocks
+          .filter((b) => !removeIds.has(b.id))
+          .map((b) => (b.id === primaryId ? merged : b)),
+      }));
+      setSelectedId(merged.id);
+      showToast(`Merged ${others.length + 1} ${merged.label} blocks`);
+    },
+    [commitPlanChange, planData.blocks, showToast]
+  );
+
+  const handleSplitBlock = useCallback(
+    (blockId: string) => {
+      const target = planData.blocks.find((b) => b.id === blockId);
+      if (!target || !target.parts || target.parts.length <= 1) return;
+      const pieces = splitMergedBlock(
+        target,
+        () => `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+      );
+      commitPlanChange((prev) => ({
+        ...prev,
+        blocks: prev.blocks.flatMap((b) => (b.id === blockId ? pieces : [b])),
+      }));
+      showToast(`Split into ${pieces.length} separate blocks`);
+    },
+    [commitPlanChange, planData.blocks, showToast]
+  );
+
   const handleUpdateFloorHeight = useCallback(
     (floor: number, heightFt: number) => {
       commitPlanChange((prev) => ({
@@ -395,7 +459,7 @@ export const DesignerPage: React.FC = () => {
       try {
         const totalSqFt = planData.blocks
           .filter((b) => !isNonAreaOverlayBlock(b.type))
-          .reduce((sum, b) => sum + b.widthFt * b.depthFt, 0);
+          .reduce((sum, b) => sum + getBlockAreaSqFt(b), 0);
         const payload = {
           title: title.trim() || 'Untitled Floor Plan',
           designMode,
@@ -852,7 +916,13 @@ export const DesignerPage: React.FC = () => {
   return (
     <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Top Toolbar */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:h-14 sm:gap-3 sm:px-3">
+      <header
+        className={
+          isFullScreenPlay
+            ? 'hidden'
+            : 'flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 sm:h-14 sm:gap-3 sm:px-3'
+        }
+      >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5 lg:flex-initial">
           <div className="flex shrink-0 items-center gap-2">
             <img src="/favicon.svg" alt="Floorplan" className="h-7 w-7 rounded-lg" />
@@ -1058,7 +1128,10 @@ export const DesignerPage: React.FC = () => {
           <div className="flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-muted)] p-0.5">
             <button
               type="button"
-              onClick={() => setViewMode('2d')}
+              onClick={() => {
+                setViewMode('2d');
+                setIsPlayMode(false);
+              }}
               className={`flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition sm:px-2.5 ${
                 viewMode === '2d'
                   ? 'bg-blue-600 text-white shadow-xs'
@@ -1112,24 +1185,30 @@ export const DesignerPage: React.FC = () => {
       </header>
 
       {/* Mobile & Tablet Horizontal Tool Strip */}
-      <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 lg:hidden">
-        {plotAndUnitControls}
-        {canvasToolControls}
-      </div>
+      {!isFullScreenPlay && (
+        <div className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 lg:hidden">
+          {plotAndUnitControls}
+          {canvasToolControls}
+        </div>
+      )}
 
       {/* Main Workspace */}
       <main className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Left Blocks Drawer (Slide-over on mobile/tablet, static sidebar on desktop) */}
-        {mobilePanel === 'palette' && (
+        {!isFullScreenPlay && mobilePanel === 'palette' && (
           <div
             className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
             onClick={() => setMobilePanel('none')}
           />
         )}
         <div
-          className={`fixed inset-y-0 left-0 z-50 w-[85vw] max-w-xs transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
-            mobilePanel === 'palette' ? 'translate-x-0' : '-translate-x-full'
-          }`}
+          className={
+            isFullScreenPlay
+              ? 'hidden'
+              : `fixed inset-y-0 left-0 z-50 w-[85vw] max-w-xs transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
+                  mobilePanel === 'palette' ? 'translate-x-0' : '-translate-x-full'
+                }`
+          }
         >
           <BlockPalette
             unit={unit}
@@ -1178,11 +1257,12 @@ export const DesignerPage: React.FC = () => {
             isDark={resolvedTheme === 'dark'}
             onSelectBlock={setSelectedId}
             onUpdateFloorHeight={handleUpdateFloorHeight}
+            onPlayModeChange={handlePlayModeChange}
           />
         )}
 
         {/* Quick-edit floating pill on mobile when a block is selected */}
-        {selectedBlock && mobilePanel === 'none' && (
+        {!isFullScreenPlay && selectedBlock && mobilePanel === 'none' && (
           <button
             type="button"
             onClick={() => setMobilePanel('inspector')}
@@ -1194,16 +1274,20 @@ export const DesignerPage: React.FC = () => {
         )}
 
         {/* Right Properties Drawer (Slide-over on mobile/tablet, static sidebar on desktop) */}
-        {mobilePanel === 'inspector' && (
+        {!isFullScreenPlay && mobilePanel === 'inspector' && (
           <div
             className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden"
             onClick={() => setMobilePanel('none')}
           />
         )}
         <div
-          className={`fixed inset-y-0 right-0 z-50 w-[88vw] max-w-sm transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
-            mobilePanel === 'inspector' ? 'translate-x-0' : 'translate-x-full'
-          }`}
+          className={
+            isFullScreenPlay
+              ? 'hidden'
+              : `fixed inset-y-0 right-0 z-50 w-[88vw] max-w-sm transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
+                  mobilePanel === 'inspector' ? 'translate-x-0' : 'translate-x-full'
+                }`
+          }
         >
           <BlockInspector
             unit={unit}
@@ -1221,6 +1305,8 @@ export const DesignerPage: React.FC = () => {
             onToggleLockAllFloor={handleToggleLockAllFloor}
             onUpdateFloorHeight={handleUpdateFloorHeight}
             onSendBlockToFloor={handleSendBlockToFloor}
+            onMergeBlocks={handleMergeBlocks}
+            onSplitBlock={handleSplitBlock}
             onOpenPlotSettings={() => {
               setSetupOpen(true);
               setMobilePanel('none');
@@ -1231,36 +1317,38 @@ export const DesignerPage: React.FC = () => {
       </main>
 
       {/* Mobile Bottom Dock */}
-      <nav className="grid shrink-0 grid-cols-2 gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] lg:hidden">
-        <button
-          type="button"
-          onClick={() => setMobilePanel((p) => (p === 'palette' ? 'none' : 'palette'))}
-          className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-            mobilePanel === 'palette'
-              ? 'border-blue-500 bg-blue-600 text-white'
-              : 'border-[var(--border-strong)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
-          }`}
-        >
-          <LayoutGrid className="h-4 w-4" />
-          <span>Add Blocks</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setMobilePanel((p) => (p === 'inspector' ? 'none' : 'inspector'))}
-          className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-            mobilePanel === 'inspector'
-              ? 'border-blue-500 bg-blue-600 text-white'
-              : selectedBlock
-                ? 'border-blue-500/60 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+      {!isFullScreenPlay && (
+        <nav className="grid shrink-0 grid-cols-2 gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 pt-1.5 pb-[max(0.45rem,env(safe-area-inset-bottom))] lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobilePanel((p) => (p === 'palette' ? 'none' : 'palette'))}
+            className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              mobilePanel === 'palette'
+                ? 'border-blue-500 bg-blue-600 text-white'
                 : 'border-[var(--border-strong)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
-          }`}
-        >
-          <SlidersHorizontal className="h-4 w-4" />
-          <span className="truncate">
-            {selectedBlock ? `Properties: ${selectedBlock.label}` : 'Plan & Properties'}
-          </span>
-        </button>
-      </nav>
+            }`}
+          >
+            <LayoutGrid className="h-4 w-4" />
+            <span>Add Blocks</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobilePanel((p) => (p === 'inspector' ? 'none' : 'inspector'))}
+            className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              mobilePanel === 'inspector'
+                ? 'border-blue-500 bg-blue-600 text-white'
+                : selectedBlock
+                  ? 'border-blue-500/60 bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300'
+                  : 'border-[var(--border-strong)] bg-[var(--bg-surface-muted)] text-[var(--text-primary)]'
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            <span className="truncate">
+              {selectedBlock ? `Properties: ${selectedBlock.label}` : 'Plan & Properties'}
+            </span>
+          </button>
+        </nav>
+      )}
 
       {/* Toast Notification */}
       {toast && (
