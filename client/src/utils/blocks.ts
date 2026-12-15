@@ -25,6 +25,17 @@ export interface BlockTemplate {
   description: string;
 }
 
+function furniture(type: RoomBlockType, label: string, defaultWidthFt: number,
+  defaultDepthFt: number, defaultHeightFt: number, color: string): BlockTemplate {
+  return {
+    type, label, category: 'decor', shortTag: label.split(' ')[0].toUpperCase(),
+    defaultWidthFt, defaultDepthFt, defaultHeightFt,
+    minWidthFt: type === 'decor_tv' ? 0.1 : 0.5, minDepthFt: type === 'decor_tv' ? 0.1 : 0.5,
+    fillLight: '#f1f5f9', fillDark: '#334155', strokeLight: color, strokeDark: '#cbd5e1',
+    badgeColor: color, description: type === 'decor_tv' ? 'Drop near a wall to mount the screen' : label,
+  };
+}
+
 export const BLOCK_TEMPLATES: BlockTemplate[] = [
   {
     type: 'hall',
@@ -107,6 +118,28 @@ export const BLOCK_TEMPLATES: BlockTemplate[] = [
     description: 'Standard square or rectangular bedroom',
   },
   {
+    type: 'wardrobe',
+    label: 'Wardrobe',
+    shortTag: 'WR',
+    category: 'private',
+    defaultWidthFt: 6, defaultDepthFt: 2, defaultHeightFt: 7,
+    minWidthFt: 0.5, minDepthFt: 0.5,
+    fillLight: '#ffedd5', fillDark: '#78350f',
+    strokeLight: '#92400e', strokeDark: '#fdba74', badgeColor: '#b45309',
+    description: 'Place inside a bedroom and rotate to face the room',
+  },
+  {
+    type: 'attached_bathroom',
+    label: 'Attached Bathroom',
+    shortTag: 'BATH',
+    category: 'private',
+    defaultWidthFt: 5, defaultDepthFt: 7,
+    minWidthFt: 3, minDepthFt: 3,
+    fillLight: '#cffafe', fillDark: '#164e63',
+    strokeLight: '#0e7490', strokeDark: '#67e8f9', badgeColor: '#0891b2',
+    description: 'Private washroom with an open entrance. Rotate to change its direction.',
+  },
+  {
     type: 'master_bedroom',
     label: 'Master Bedroom',
     shortTag: 'M.BED',
@@ -120,7 +153,7 @@ export const BLOCK_TEMPLATES: BlockTemplate[] = [
     strokeLight: '#c026d3',
     strokeDark: '#e879f9',
     badgeColor: '#c026d3',
-    description: 'Primary bedroom suite block',
+    description: 'Primary bedroom',
   },
   {
     type: 'kitchen',
@@ -379,6 +412,39 @@ export const BLOCK_TEMPLATES: BlockTemplate[] = [
     description: '5-inch or 10-inch perimeter or partition boundary wall',
   },
   {
+    type: 'sliding_window',
+    label: 'Sliding Window',
+    shortTag: 'SLIDE',
+    category: 'outdoor',
+    defaultWidthFt: 6,
+    defaultDepthFt: 0.2,
+    minWidthFt: 1,
+    minDepthFt: 0.1,
+    fillLight: '#e0f2fe',
+    fillDark: '#0c4a6e',
+    strokeLight: '#0284c7',
+    strokeDark: '#38bdf8',
+    badgeColor: '#0284c7',
+    description: 'Drop onto a room wall or click to add to the selected room',
+  },
+  {
+    type: 'railing',
+    label: 'Metal Railing',
+    shortTag: 'RAIL',
+    category: 'outdoor',
+    defaultWidthFt: 8,
+    defaultDepthFt: 0.4,
+    defaultHeightFt: 3,
+    minWidthFt: 0.25,
+    minDepthFt: 0.25,
+    fillLight: '#cbd5e1',
+    fillDark: '#475569',
+    strokeLight: '#334155',
+    strokeDark: '#e2e8f0',
+    badgeColor: '#334155',
+    description: 'Freestanding stair-style metal railing for terraces, balconies and landings',
+  },
+  {
     type: 'grill_wall',
     label: 'Grill Wall (Open Metal)',
     shortTag: 'GRILL',
@@ -612,6 +678,16 @@ export const BLOCK_TEMPLATES: BlockTemplate[] = [
     badgeColor: '#d97706',
     description: 'Standing child scale figure (3.8 ft default, adjustable)',
   },
+  furniture('decor_fridge_single', 'Single Door Fridge', 2.2, 2.3, 5.6, '#64748b'),
+  furniture('decor_fridge_double', 'Double Door Fridge', 3, 2.6, 6, '#475569'),
+  furniture('decor_chair_dining', 'Dining Chair', 1.65, 1.8, 3.2, '#92400e'),
+  furniture('decor_chair_arm', 'Armchair', 2.9, 2.8, 3, '#0f766e'),
+  furniture('decor_chair_office', 'Office Chair', 2.2, 2.2, 3.7, '#334155'),
+  furniture('decor_table_coffee', 'Coffee Table', 3.6, 1.9, 1.5, '#a16207'),
+  furniture('decor_table_study', 'Study Table', 4.5, 2.2, 2.5, '#854d0e'),
+  furniture('decor_table_round', 'Round Table', 3.5, 3.5, 2.5, '#b45309'),
+  furniture('decor_table_dining', 'Dining Table (6 seats)', 8, 5.5, 3.2, '#92400e'),
+  furniture('decor_tv', 'Wall TV', 4.5, 0.22, 2.55, '#1e293b'),
   {
     type: 'decor_bed',
     label: 'Bed (Double / Queen)',
@@ -823,19 +899,7 @@ export function isPersonBlock(type: RoomBlockType): boolean {
 }
 
 export function isDecorBlock(type: RoomBlockType): boolean {
-  return (
-    type === 'decor_bed' ||
-    type === 'decor_sofa' ||
-    type === 'decor_kitchen_single' ||
-    type === 'decor_kitchen_l' ||
-    type === 'decor_commode' ||
-    type === 'decor_buckets' ||
-    type === 'decor_tree' ||
-    type === 'decor_grass' ||
-    type === 'decor_plant' ||
-    type === 'decor_flowers' ||
-    type === 'decor_nameplate'
-  );
+  return type.startsWith('decor_');
 }
 
 export function isGateBlock(type: RoomBlockType): boolean {
@@ -843,7 +907,7 @@ export function isGateBlock(type: RoomBlockType): boolean {
 }
 
 export function isNonAreaOverlayBlock(type: RoomBlockType): boolean {
-  return isVehicleBlock(type) || isPersonBlock(type) || isDecorBlock(type);
+  return type === 'wardrobe' || type === 'attached_bathroom' || type === 'railing' || isVehicleBlock(type) || isPersonBlock(type) || isDecorBlock(type);
 }
 
 export function supportsDoor(type: RoomBlockType): boolean {
@@ -1000,4 +1064,37 @@ export function createBlockFromTemplate(
     ...(type === 'staircase' ? { stairVariant, stairDirection: 'cw' as const } : {}),
     ...(type === 'boundary_wall' || type === 'grill_wall' ? { wallThicknessIn } : {}),
   };
+}
+
+// A palette window becomes an opening owned by the room, so it follows the wall.
+export function slidingWindowTarget(blocks: FloorBlock[], selectedId: string | null, point?: { x: number; z: number }) {
+  let best = Infinity;
+  let result: { block: FloorBlock; window: BlockWindowConfig } | undefined;
+  for (const block of blocks) {
+    if (block.locked || !supportsDoor(block.type) || (block.parts?.length ?? 0) > 1) continue;
+    if (!point && block.id !== selectedId) continue;
+    const { xFt, yFt, widthFt, depthFt } = block;
+    for (const wall of ['top','right','bottom','left'] as const) {
+      const horizontal = wall === 'top' || wall === 'bottom';
+      const length = horizontal ? widthFt : depthFt;
+      if (length < 1.5) continue;
+      const along = point ? (horizontal ? point.x - xFt : point.z - yFt) : length / 2;
+      const across = point ? (horizontal ? point.z - yFt : point.x - xFt) : 0;
+      const distance = Math.hypot(Math.max(0, -along, along-length),
+        across - (wall === 'right' ? widthFt : wall === 'bottom' ? depthFt : 0));
+      if (distance > 2 || distance > best || (distance === best && (block.id !== selectedId || result?.block === block))) continue;
+      const width = Math.min(6, length - 0.2);
+      const start = Math.max(0, Math.min(length-width, along-width/2));
+      const occupied = [...getBlockDoors(block), ...getBlockWindows(block)].some(opening => {
+        if (!opening.enabled || opening.wall !== wall) return false;
+        const left = (length-opening.widthFt)*opening.offsetRatio;
+        return start < left + opening.widthFt && start + width > left;
+      });
+      if (occupied) continue;
+      best = distance;
+      result = { block, window: { ...DEFAULT_WINDOW_CONFIG, type: 'sliding', wall,
+        widthFt: width, offsetRatio: start/(length-width), id: 'win_' + Date.now().toString(36) } };
+    }
+  }
+  return result;
 }

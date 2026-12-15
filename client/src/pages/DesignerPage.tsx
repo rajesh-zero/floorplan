@@ -1,7 +1,11 @@
+import { mountTV } from '../utils/tvMount';
+import { isBedroom, isFixture, migrateFixtures, placeFixture, updateWithFixtures } from '../utils/fixtures';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FilePlus2,
   FolderOpen,
@@ -45,7 +49,7 @@ import type {
   ThemePreference,
   WallThicknessIn,
 } from '../types/floor';
-import { createBlockFromTemplate, isNonAreaOverlayBlock, type BlockCreateOptions } from '../utils/blocks';
+import { getBlockWindows, slidingWindowTarget, createBlockFromTemplate, isNonAreaOverlayBlock, type BlockCreateOptions } from '../utils/blocks';
 import { exportCanvasPng, exportCanvasSvg, exportPlanJson, exportScheduleCsv } from '../utils/export';
 import {
   getBlockAreaSqFt,
@@ -76,6 +80,30 @@ const INITIAL_DATA: FloorPlanData = {
   gridStepFt: 1,
 };
 
+function PanelToggle({ side, collapsed, onToggle }: {
+  side: 'left' | 'right';
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  const left = side === 'left';
+  const Icon = left !== collapsed ? ChevronLeft : ChevronRight;
+  const label = `${collapsed ? 'Show' : 'Hide'} ${left ? 'block palette' : 'inspector'}`;
+  return (
+    <div className="relative z-30 hidden w-0 shrink-0 lg:block">
+      <button
+        type="button"
+        title={label}
+        aria-label={label}
+        aria-expanded={!collapsed}
+        onClick={onToggle}
+        className={`absolute top-1/2 flex h-12 w-6 -translate-y-1/2 items-center justify-center border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] shadow-sm hover:text-[var(--accent-primary)] ${left ? 'left-0 rounded-r-lg' : 'right-0 rounded-l-lg'}`}
+      >
+        <Icon size={16} />
+      </button>
+    </div>
+  );
+}
+
 export const DesignerPage: React.FC = () => {
   const { user } = useAuth();
   const { theme, resolvedTheme, setTheme } = useTheme();
@@ -100,6 +128,8 @@ export const DesignerPage: React.FC = () => {
   const [authOpen, setAuthOpen] = useState<boolean>(false);
   const [savedOpen, setSavedOpen] = useState<boolean>(false);
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [paletteHidden, setPaletteHidden] = useState(false);
+  const [inspectorHidden, setInspectorHidden] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'none' | 'palette' | 'inspector'>('none');
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -175,12 +205,48 @@ export const DesignerPage: React.FC = () => {
 
   const activeFloorBlocks = planData.blocks.filter((b) => b.floor === planData.activeFloor);
 
+  const addSlidingWindow = useCallback((point?: { x: number; z: number }) => {
+    const target = slidingWindowTarget(activeFloorBlocks, selectedId, point);
+    if (!target) {
+      showToast('Select an unlocked rectangular room or drop on a free section of its wall.');
+      return;
+    }
+    const { block, window } = target;
+    commitPlanChange(prev => ({
+      ...prev, blocks: prev.blocks.map(b => b.id === block.id
+        ? { ...b, window: undefined, windows: [...getBlockWindows(b), window] } : b),
+    }));
+    setSelectedId(block.id);
+    showToast('Sliding window added. Edit it under Windows in the room inspector.');
+  }, [activeFloorBlocks, selectedId, commitPlanChange, showToast]);
+
+  const addFixture = useCallback((block: FloorBlock, drop: boolean) => {
+    const selected = activeFloorBlocks.find(b => b.id === selectedId);
+    const center = drop ? block : selected;
+    const room = center && activeFloorBlocks.find(r => isBedroom(r) &&
+      center.xFt+center.widthFt/2 >= r.xFt && center.xFt+center.widthFt/2 <= r.xFt+r.widthFt &&
+      center.yFt+center.depthFt/2 >= r.yFt && center.yFt+center.depthFt/2 <= r.yFt+r.depthFt);
+    if (!room && !drop) return false;
+    const candidate = room && !drop ? { ...block, yFt: room.yFt,
+      xFt: room.xFt + (block.type === 'wardrobe' ? 0 : room.widthFt-block.widthFt) } : block;
+    const placed = placeFixture(candidate, activeFloorBlocks, room);
+    if (!placed) showToast('Make more space in the bedroom before adding this block.');
+    else {
+      if (room && placed.yFt + placed.depthFt >= room.yFt + room.depthFt - 0.01) placed.rotation = 180;
+      commitPlanChange(prev => ({ ...prev, blocks: [...prev.blocks, placed] }));
+      setSelectedId(placed.id);
+    }
+    return true;
+  }, [activeFloorBlocks, selectedId, showToast, commitPlanChange]);
+
   const handleAddBlock = useCallback(
     (type: RoomBlockType, options?: BlockCreateOptions) => {
+      if (type === 'sliding_window') return addSlidingWindow();
       const temp = createBlockFromTemplate(type, planData.blocks, planData.activeFloor, 0, 0, {
         stairVariant: options?.stairVariant || selectedStairVariant,
         wallThicknessIn: options?.wallThicknessIn || selectedWallThickness,
       });
+      if (isFixture(type) && addFixture(temp, false)) return;
       const pos = findNextBlockPosition({
         widthFt: temp.widthFt,
         depthFt: temp.depthFt,
@@ -188,7 +254,8 @@ export const DesignerPage: React.FC = () => {
         plot: designMode === 'plot' ? planData.plot : null,
         gridStepFt: planData.gridStepFt,
       });
-      const block: FloorBlock = { ...temp, xFt: pos.xFt, yFt: pos.yFt };
+      const candidate = { ...temp, xFt: pos.xFt, yFt: pos.yFt };
+      const block = type === 'decor_tv' && selectedId ? mountTV(candidate,activeFloorBlocks,selectedId) : candidate;
       commitPlanChange((prev) => ({
         ...prev,
         blocks: [...prev.blocks, block],
@@ -197,6 +264,9 @@ export const DesignerPage: React.FC = () => {
     },
     [
       activeFloorBlocks,
+      addFixture,
+      selectedId,
+      addSlidingWindow,
       commitPlanChange,
       designMode,
       planData.activeFloor,
@@ -210,17 +280,20 @@ export const DesignerPage: React.FC = () => {
 
   const handleDropNewBlock = useCallback(
     (type: RoomBlockType, xFt: number, yFt: number, options?: BlockCreateOptions) => {
-      const block = createBlockFromTemplate(type, planData.blocks, planData.activeFloor, xFt, yFt, {
+      if (type === 'sliding_window') return addSlidingWindow({ x: xFt, z: yFt });
+      const dropped = createBlockFromTemplate(type, planData.blocks, planData.activeFloor, xFt, yFt, {
         stairVariant: options?.stairVariant || selectedStairVariant,
         wallThicknessIn: options?.wallThicknessIn || selectedWallThickness,
       });
+      const block = type === 'decor_tv' ? mountTV(dropped,planData.blocks) : dropped;
+      if (isFixture(type) && addFixture(block, true)) return;
       commitPlanChange((prev) => ({
         ...prev,
         blocks: [...prev.blocks, block],
       }));
       setSelectedId(block.id);
     },
-    [commitPlanChange, planData.activeFloor, planData.blocks, selectedStairVariant, selectedWallThickness]
+    [addFixture, addSlidingWindow, commitPlanChange, planData.activeFloor, planData.blocks, selectedStairVariant, selectedWallThickness]
   );
 
   const dragStartSnapshot = useRef<FloorPlanData | null>(null);
@@ -232,7 +305,7 @@ export const DesignerPage: React.FC = () => {
           if (!dragStartSnapshot.current) dragStartSnapshot.current = prev;
           return {
             ...prev,
-            blocks: prev.blocks.map((b) => (b.id === id ? { ...b, xFt, yFt } : b)),
+            blocks: updateWithFixtures(prev.blocks, id, { xFt, yFt }),
           };
         });
       } else {
@@ -257,19 +330,12 @@ export const DesignerPage: React.FC = () => {
       if (!commit) {
         setPlanData((prev) => {
           if (!dragStartSnapshot.current) dragStartSnapshot.current = prev;
+          const b = prev.blocks.find(b => b.id === id);
+          if (!b) return prev;
+          const parts = scalePartsForResize(b.parts, b.widthFt, b.depthFt, next.widthFt, next.depthFt);
           return {
             ...prev,
-            blocks: prev.blocks.map((b) => {
-              if (b.id !== id) return b;
-              const nextParts = scalePartsForResize(
-                b.parts,
-                b.widthFt,
-                b.depthFt,
-                next.widthFt,
-                next.depthFt
-              );
-              return { ...b, ...next, ...(nextParts ? { parts: nextParts } : {}) };
-            }),
+            blocks: updateWithFixtures(prev.blocks, id, { ...next, ...(parts ? { parts } : {}) }),
           };
         });
       } else {
@@ -289,7 +355,7 @@ export const DesignerPage: React.FC = () => {
     (id: string, patch: Partial<FloorBlock>) => {
       commitPlanChange((prev) => ({
         ...prev,
-        blocks: prev.blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)),
+        blocks: updateWithFixtures(prev.blocks, id, patch),
       }));
     },
     [commitPlanChange]
@@ -309,6 +375,7 @@ export const DesignerPage: React.FC = () => {
       const copy: FloorBlock = {
         ...target,
         id: `blk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        mountWallId: undefined,
         label: `${target.label} Copy`,
         locked: false,
         xFt: pos.xFt,
@@ -332,7 +399,8 @@ export const DesignerPage: React.FC = () => {
       }
       commitPlanChange((prev) => ({
         ...prev,
-        blocks: prev.blocks.filter((b) => b.id !== id),
+        blocks: prev.blocks.filter(b => b.id !== id).map(b =>
+          b.mountWallId === id ? { ...b, mountWallId: undefined } : b),
       }));
       setSelectedId((cur) => (cur === id ? null : cur));
     },
@@ -633,7 +701,7 @@ export const DesignerPage: React.FC = () => {
     setTitle(record.title);
     setDesignMode(record.designMode);
     setUnit(record.unit);
-    setPlanData(record.planData);
+    setPlanData(migrateFixtures(record.planData));
     setHistoryPast([]);
     setHistoryFuture([]);
     setSelectedId(null);
@@ -699,7 +767,7 @@ export const DesignerPage: React.FC = () => {
           setTitle(parsed.title || 'Imported Floor Plan');
           setDesignMode(parsed.designMode === 'floorplan' ? 'floorplan' : 'plot');
           setUnit(parsed.unit === 'in' || parsed.unit === 'm' ? parsed.unit : 'ft');
-          setPlanData(parsed.planData);
+          setPlanData(migrateFixtures(parsed.planData));
           setHistoryPast([]);
           setHistoryFuture([]);
           setSelectedId(null);
@@ -1205,7 +1273,7 @@ export const DesignerPage: React.FC = () => {
           className={
             isFullScreenPlay
               ? 'hidden'
-              : `fixed inset-y-0 left-0 z-50 w-[85vw] max-w-xs transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
+              : `fixed inset-y-0 left-0 z-50 w-[85vw] max-w-xs transform transition-transform duration-200 lg:static lg:z-auto ${paletteHidden ? 'lg:hidden' : 'lg:flex'} lg:w-auto lg:max-w-none lg:translate-x-0 ${
                   mobilePanel === 'palette' ? 'translate-x-0' : '-translate-x-full'
                 }`
           }
@@ -1223,6 +1291,10 @@ export const DesignerPage: React.FC = () => {
             onCloseDrawer={() => setMobilePanel('none')}
           />
         </div>
+
+        {!isFullScreenPlay && (
+          <PanelToggle side="left" collapsed={paletteHidden} onToggle={() => setPaletteHidden((hidden) => !hidden)} />
+        )}
 
         {viewMode === '2d' ? (
           <FloorCanvas
@@ -1261,6 +1333,10 @@ export const DesignerPage: React.FC = () => {
           />
         )}
 
+        {!isFullScreenPlay && (
+          <PanelToggle side="right" collapsed={inspectorHidden} onToggle={() => setInspectorHidden((hidden) => !hidden)} />
+        )}
+
         {/* Quick-edit floating pill on mobile when a block is selected */}
         {!isFullScreenPlay && selectedBlock && mobilePanel === 'none' && (
           <button
@@ -1284,7 +1360,7 @@ export const DesignerPage: React.FC = () => {
           className={
             isFullScreenPlay
               ? 'hidden'
-              : `fixed inset-y-0 right-0 z-50 w-[88vw] max-w-sm transform transition-transform duration-200 lg:static lg:z-auto lg:flex lg:w-auto lg:max-w-none lg:translate-x-0 ${
+              : `fixed inset-y-0 right-0 z-50 w-[88vw] max-w-sm transform transition-transform duration-200 lg:static lg:z-auto ${inspectorHidden ? 'lg:hidden' : 'lg:flex'} lg:w-auto lg:max-w-none lg:translate-x-0 ${
                   mobilePanel === 'inspector' ? 'translate-x-0' : 'translate-x-full'
                 }`
           }

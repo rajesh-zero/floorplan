@@ -744,6 +744,36 @@ export const BlockInspector: React.FC<BlockInspectorProps> = ({
         )}
 
         {/* Boundary / Grill Wall Thickness & Orientation */}
+        {selectedBlock.type === 'boundary_wall' && (
+          <fieldset disabled={isLocked} className="space-y-2 rounded-xl border border-[var(--border-strong)] p-3">
+            <legend className="px-1 text-xs font-semibold">Wall finish</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {(['plain','brick','stone','slats'] as const).map(pattern => (
+                <button type="button" key={pattern}
+                  aria-pressed={(selectedBlock.wallPattern ?? 'plain') === pattern}
+                  onClick={() => onUpdateBlock(selectedBlock.id, { wallPattern: pattern })}
+                  className="rounded-lg border border-[var(--border-strong)] p-2 text-xs capitalize aria-pressed:border-blue-500 aria-pressed:bg-blue-500/10">
+                  <span className="mb-1 block h-5 rounded" style={{ background: ({
+                    plain: '#94a3b8', brick: 'repeating-linear-gradient(#a64e32 0 5px,#eed9bb 5px 6px)',
+                    stone: 'repeating-linear-gradient(#64748b 0 8px,#cbd5e1 8px 10px)',
+                    slats: 'repeating-linear-gradient(90deg,#945331 0 6px,#36291d 6px 8px)',
+                  })[pattern] }} />
+                  {pattern}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+        )}
+        {selectedBlock.type === 'decor_tv' && (
+          <label className="block text-xs font-medium">
+            Screen bottom above floor ({unit})
+            <input type="number" min={0} step="any" disabled={isLocked}
+              className="my-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] p-2"
+              value={roundForUnit(fromFeet(selectedBlock.mountHeightFt ?? 3, unit), unit)}
+              onChange={e => onUpdateBlock(selectedBlock.id, { mountHeightFt: Math.max(0,toFeet(Number(e.target.value),unit)) })} />
+            {selectedBlock.mountWallId ? 'Mounted to wall' : 'Drag near a room or boundary wall to mount.'}
+          </label>
+        )}
         {(selectedBlock.type === 'boundary_wall' || selectedBlock.type === 'grill_wall') && (
           <div className="rounded-xl border border-slate-300/80 bg-slate-100/70 p-3 dark:border-slate-700 dark:bg-slate-800/40 space-y-2.5">
             <div className="text-xs font-semibold text-[var(--text-primary)]">
@@ -1425,6 +1455,7 @@ export const BlockInspector: React.FC<BlockInspectorProps> = ({
                                 [
                                   { id: 'single', label: 'Single Window' },
                                   { id: 'split', label: 'Split (Double)' },
+                                  { id: 'sliding', label: 'Sliding' },
                                 ] as Array<{ id: WindowType; label: string }>
                               ).map((wt) => (
                                 <button

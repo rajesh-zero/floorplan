@@ -37,6 +37,29 @@ export const DecorSvg: React.FC<DecorSvgProps> = ({
 
   return (
     <g transform={`translate(${cx}, ${cy}) rotate(${rotation})`} pointerEvents="none">
+      <g stroke={strokeColor} strokeWidth={1.3} fill="none">
+        {type.startsWith('decor_fridge') && <>
+          <rect x={lx} y={ly} width={bw} height={bh} rx={2} />
+          <path d={`M${lx} ${bh*.32} h${bw}`} />
+          {type === 'decor_fridge_double' && <path d={`M0 ${ly} V${bh/2}`} />}
+        </>}
+        {type.startsWith('decor_chair') && <>
+          <rect x={lx} y={ly} width={bw} height={bh} rx={type === 'decor_chair_office' ? bw*.4 : 3} />
+          <rect x={lx} y={ly} width={bw} height={bh*.2} rx={2} fill={strokeColor} />
+          {type === 'decor_chair_arm' && [-1,1].map(i =>
+            <rect key={i} x={i*bw*.41-bw*.07} y={ly} width={bw*.14} height={bh*.85} rx={2} />)}
+        </>}
+        {type === 'decor_table_round' && <ellipse rx={bw/2} ry={bh/2} />}
+        {type === 'decor_table_dining' && <>
+          <rect x={-bw*.34} y={-bh*.28} width={bw*.68} height={bh*.56} rx={3} />
+          {[-1,1].map(i => [-1,0,1].map(j =>
+            <rect key={i+'-'+j} x={j*bw*.235-bw*.09} y={i*bh*.385-bh*.105} width={bw*.18} height={bh*.21} rx={2} />))}
+        </>}
+        {(type === 'decor_table_coffee' || type === 'decor_table_study') &&
+          <rect x={lx} y={ly} width={bw} height={bh} rx={type === 'decor_table_coffee'?5:1} />}
+        {type === 'decor_table_study' && <path d={`M${bw*.18} ${ly} v${bh}`} />}
+        {type === 'decor_tv' && <rect x={-localW/2} y={-2} width={localW} height={4} fill={strokeColor} />}
+      </g>
       {type === 'decor_bed' && (
         <>
           {/* Bed mattress frame */}

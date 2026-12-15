@@ -14,7 +14,7 @@ export type DoorWall = 'top' | 'bottom' | 'left' | 'right';
 
 export type DoorType = 'single' | 'split' | 'opening';
 
-export type WindowType = 'single' | 'split';
+export type WindowType = 'single' | 'split' | 'sliding';
 
 export interface BlockDoorConfig {
   id?: string;
@@ -51,6 +51,8 @@ export interface AttachedWashroomConfig {
   enabled: boolean;
   side: DoorWall;
   align: SuiteAlign;
+  offsetFt?: number;
+  insetFt?: number;
   config: WashroomConfigKind;
   spanFt: number;
   depthFt: number;
@@ -62,6 +64,8 @@ export interface AttachedWardrobeConfig {
   enabled: boolean;
   side: DoorWall;
   align: SuiteAlign;
+  offsetFt?: number;
+  insetFt?: number;
   config: WardrobeConfigKind;
   spanFt: number;
   depthFt: number;
@@ -74,6 +78,8 @@ export type RoadFacing = 'south' | 'north' | 'east' | 'west';
 export type RoomBlockType =
   | 'bedroom'
   | 'master_bedroom'
+  | 'wardrobe'
+  | 'attached_bathroom'
   | 'master_suite'
   | 'master_suite_walkin'
   | 'kitchen'
@@ -96,6 +102,8 @@ export type RoomBlockType =
   | 'garden'
   | 'boundary_wall'
   | 'grill_wall'
+  | 'sliding_window'
+  | 'railing'
   | 'gate_double'
   | 'gate_sliding'
   | 'gate_wicket'
@@ -110,6 +118,16 @@ export type RoomBlockType =
   | 'person_male'
   | 'person_female'
   | 'person_child'
+  | 'decor_fridge_single'
+  | 'decor_fridge_double'
+  | 'decor_chair_dining'
+  | 'decor_chair_arm'
+  | 'decor_chair_office'
+  | 'decor_table_coffee'
+  | 'decor_table_study'
+  | 'decor_table_round'
+  | 'decor_table_dining'
+  | 'decor_tv'
   | 'decor_bed'
   | 'decor_sofa'
   | 'decor_kitchen_single'
@@ -140,6 +158,8 @@ export interface FloorBlock {
   depthFt: number;
   heightFt?: number;
   mountHeightFt?: number;
+  wallPattern?: 'plain' | 'brick' | 'stone' | 'slats';
+  mountWallId?: string;
   gateOpen?: boolean;
   rotation: 0 | 90 | 180 | 270;
   color?: string;

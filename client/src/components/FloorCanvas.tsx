@@ -1,3 +1,4 @@
+import { fixtureGeometry, isFixture } from '../utils/fixtures';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Focus, Maximize, Minus, Plus } from 'lucide-react';
 import type {
@@ -485,10 +486,12 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
     () => [
       ...blocks.filter((b) => !isNonAreaOverlayBlock(b.type)),
       ...blocks.filter((b) => b.type === 'decor_grass' || b.type === 'decor_flowers'),
+      ...blocks.filter((b) => isFixture(b.type)),
       ...blocks.filter((b) => isVehicleBlock(b.type)),
       ...blocks.filter(
         (b) => isDecorBlock(b.type) && b.type !== 'decor_grass' && b.type !== 'decor_flowers'
       ),
+      ...blocks.filter((b) => b.type === 'railing'),
       ...blocks.filter((b) => isPersonBlock(b.type)),
     ],
     [blocks]
@@ -517,6 +520,10 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
             wallThicknessIn?: WallThicknessIn;
           };
           const world = screenToWorldFt(e.clientX, e.clientY);
+          if (parsed.type === 'sliding_window') {
+            onDropNewBlock(parsed.type, world.xFt, world.yFt);
+            return;
+          }
           const { widthFt: w, depthFt: d } = getTemplateDefaultSizeFt(parsed.type, {
             stairVariant: parsed.stairVariant,
             wallThicknessIn: parsed.wallThicknessIn,
@@ -574,7 +581,6 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
           if (!rect) return;
           const t1 = e.touches[0];
           const t2 = e.touches[1];
-          setDragState(null);
           pinchRef.current = {
             dist: Math.max(10, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY)),
             midX: (t1.clientX + t2.clientX) / 2 - rect.left,
@@ -661,7 +667,19 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
               strokeWidth="1"
             />
           </pattern>
-          <pattern id="fd-wall-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <pattern id="fd-brick" width="16" height="8" patternUnits="userSpaceOnUse">
+            <rect width="16" height="8" fill="#b65c43" />
+            <path d="M0 0H16M0 4H16M4 0V4M12 4V8" stroke="#ffe4cc" strokeWidth="0.8" />
+          </pattern>
+          <pattern id="fd-stone" width="20" height="12" patternUnits="userSpaceOnUse">
+            <rect width="20" height="12" fill="#94a3b8" />
+            <path d="M0 0H20M0 6H20M5 0V6M15 6V12" stroke="#475569" />
+          </pattern>
+          <pattern id="fd-slats" width="6" height="6" patternUnits="userSpaceOnUse">
+            <rect width="6" height="6" fill="#ae754d" />
+            <path d="M0 0V6" stroke="#412815" strokeWidth="2" />
+          </pattern>
+          <pattern id="fd-wall-hatch"  width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1="0" y1="0" x2="0" y2="8" stroke={isDark ? '#e2e8f0' : '#334155'} strokeOpacity="0.45" strokeWidth="2" />
           </pattern>
         </defs>
@@ -1027,6 +1045,10 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       {!isOpenWin && (
                         <line x1={0} y1={0} x2={winWPx} y2={0} stroke={glassStroke} strokeWidth={1.1} />
                       )}
+                      {win.type === 'sliding' && (
+                        <path d={`M0 -1 H${winWPx/2} M${isOpenWin ? 0 : winWPx/2} 1 h${winWPx/2}`}
+                          stroke={glassStroke} strokeWidth={1.6} />
+                      )}
                       {!isOpenWin && win.type === 'split' && (
                         <line
                           x1={winWPx / 2}
@@ -1269,6 +1291,10 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       />
                       {!isOpenWin && (
                         <line x1={0} y1={0} x2={winWPx} y2={0} stroke={glassStroke} strokeWidth={1.1} />
+                      )}
+                      {win.type === 'sliding' && (
+                        <path d={`M0 -1 H${winWPx/2} M${isOpenWin ? 0 : winWPx/2} 1 h${winWPx/2}`}
+                          stroke={glassStroke} strokeWidth={1.6} />
                       )}
                       {!isOpenWin && win.type === 'split' && (
                         <line
@@ -1554,7 +1580,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       y={by}
                       width={bw}
                       height={bh}
-                      fill="url(#fd-wall-hatch)"
+                      fill={block.wallPattern && block.wallPattern !== 'plain' ? `url(#fd-${block.wallPattern})` : 'url(#fd-wall-hatch)'}
                       pointerEvents="none"
                     />
                     <rect
@@ -1568,7 +1594,7 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                 )}
 
                 {/* Grill Wall 2D bars + posts cue + expanded hit target */}
-                {block.type === 'grill_wall' && (() => {
+                {(block.type === 'grill_wall' || block.type === 'railing') && (() => {
                   const isHoriz = bw >= bh;
                   const lenPx = isHoriz ? bw : bh;
                   const count = Math.max(2, Math.floor(lenPx / 10));
@@ -1852,6 +1878,9 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                 )}
 
                 {/* Furniture, bath fixtures & garden decor symbols */}
+                {block.type === 'decor_tv' && (
+                  <rect x={bx-3} y={by-3} width={bw+6} height={bh+6} fill="transparent" />
+                )}
                 {isDecorBlock(block.type) && (
                   <>
                     <DecorSvg
@@ -1900,7 +1929,15 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                 )}
 
                 {/* Labels */}
-                {lw > 34 && lh > 26 && (
+                {isFixture(block.type) && (
+                  <text x={lx+lw/2} y={ly+lh/2} textAnchor="middle" dominantBaseline="central"
+                    pointerEvents="none" fontWeight={700} fill={isDark ? '#fff' : '#0f172a'}
+                    transform={lh>lw ? `rotate(-90 ${lx+lw/2} ${ly+lh/2})` : undefined}
+                    fontSize={Math.min(12,Math.max(lw,lh)/Math.max(3,block.label.length*0.65),Math.min(lw,lh)*0.7)}>
+                    {block.label}
+                  </text>
+                )}
+                {!isFixture(block.type) && !block.type.startsWith('decor_table') && lw > 34 && lh > 26 && (
                   <g pointerEvents="none">
                     <text
                       x={lx + lw / 2}
@@ -1940,6 +1977,15 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                         {formatArea(areaSqFt, unit)}
                       </text>
                     )}
+                  </g>
+                )}
+
+                {isFixture(block.type) && (
+                  <g pointerEvents="none">
+                    {fixtureGeometry(block).walls.map((line,i) => (
+                      <line key={i} x1={line.x1*pxPerFt} x2={line.x2*pxPerFt}
+                        y1={line.z1*pxPerFt} y2={line.z2*pxPerFt} stroke={stroke} strokeWidth={3} />
+                    ))}
                   </g>
                 )}
 
@@ -2133,6 +2179,10 @@ export const FloorCanvas: React.FC<FloorCanvasProps> = ({
                       />
                       {!isOpenWin && (
                         <line x1={0} y1={0} x2={winWPx} y2={0} stroke={glassStroke} strokeWidth={1.1} />
+                      )}
+                      {win.type === 'sliding' && (
+                        <path d={`M0 -1 H${winWPx/2} M${isOpenWin ? 0 : winWPx/2} 1 h${winWPx/2}`}
+                          stroke={glassStroke} strokeWidth={1.6} />
                       )}
                       {!isOpenWin && win.type === 'split' && (
                         <line

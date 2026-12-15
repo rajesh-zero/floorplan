@@ -1,3 +1,4 @@
+import { isFixture, containsFixture } from './fixtures';
 import type { BlockPart, FloorBlock, PlotConfig, RoomBlockType, SnapGuide } from '../types/floor';
 import { isDecorBlock, isPersonBlock, isVehicleBlock } from './blocks';
 import { getBlockWorldParts } from './mergeGeometry';
@@ -6,6 +7,8 @@ const EPS = 0.001;
 const PARKABLE_SURFACES = new Set<RoomBlockType>(['porch', 'garden', 'open_to_sky', 'entry_veranda']);
 
 export function blocksShouldAvoidOverlap(typeA: RoomBlockType, typeB: RoomBlockType): boolean {
+  if (isFixture(typeA) || isFixture(typeB)) return isFixture(typeA) && isFixture(typeB);
+  if (typeA === 'railing' || typeB === 'railing') return false;
   if (isPersonBlock(typeA) || isPersonBlock(typeB)) return false;
   if (isDecorBlock(typeA) || isDecorBlock(typeB)) return false;
   if (isVehicleBlock(typeA) && PARKABLE_SURFACES.has(typeB)) return false;
@@ -142,7 +145,9 @@ export function snapBlockPosition(params: {
 
   if (snapToBlocks) {
     const snapTargets = referencePeers.length > 0 ? [...others, ...referencePeers] : others;
+    const moving = peers.find(p => p.id === movingId);
     for (const p of snapTargets) {
+      if (moving && containsFixture(moving, p)) continue;
       const pRight = p.xFt + p.widthFt;
       const pBottom = p.yFt + p.depthFt;
       const minY = Math.min(candidateY, p.yFt);

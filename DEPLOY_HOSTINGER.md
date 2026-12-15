@@ -9,20 +9,9 @@
    - `DB_PASSWORD`
 
 ## 2. Package the Deployment Archive
-Create a clean `.zip` from the project root with `package.json` directly at the archive root (excluding `node_modules/`, `client/node_modules/`, `client/dist/`, `.env*`, and `*.zip`):
+Run `npm ci` once from the project root, then run `npm run build`. After the client builds successfully, the postbuild script replaces `floor-designer-deploy.zip`. Upload that file to Hostinger.
 
-```bash
-zip -r floor-designer-deploy.zip . \
-  -x "node_modules/*" \
-  -x "client/node_modules/*" \
-  -x "client/dist/*" \
-  -x ".env" \
-  -x ".env.*" \
-  -x "*.zip" \
-  -x "*.log" \
-  -x ".DS_Store" \
-  -x ".git/*"
-```
+The archive contains the application source, build scripts, lockfiles and database schema. Hostinger builds the client from source. Keep credentials in hPanel.
 
 ## 3. Configure Environment Variables in hPanel
 Set the following environment variables in your Hostinger Node.js app settings:

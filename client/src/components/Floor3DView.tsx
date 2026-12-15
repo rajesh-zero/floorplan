@@ -1,3 +1,5 @@
+import { drawFurniture, wallTexture } from '../utils/furniture3D';
+import { fixtureGeometry, isFixture } from '../utils/fixtures';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Footprints, Gamepad2, Layers, RotateCcw, Wind, X } from 'lucide-react';
 import * as THREE from 'three';
@@ -32,6 +34,7 @@ import {
   getCutoutsForEdgeSegment,
   getGroundElevationAt,
   getStaircaseRailings,
+  railingCenterline,
   getVoidIntervalsForEdge,
   getWallCutouts,
   resolveCircleWallCollisions,
@@ -73,6 +76,7 @@ function getBlockElevationHeightFt(
   if (block.type === 'garden' || block.type === 'open_to_sky') return 0.4;
   if (block.type === 'porch') return 0.8;
   if (block.type === 'entry_veranda') return 0;
+  if (block.type === 'railing') return 3;
   if (block.type === 'grill_wall') return 6.0;
   if (block.type === 'gate_double' || block.type === 'gate_sliding') return 6.5;
   if (block.type === 'gate_wicket') return 6.0;
@@ -208,7 +212,7 @@ function hasExistingRailingAlongEdge(
   const eMax = isHoriz ? Math.max(x1, x2) : Math.max(z1, z2);
 
   for (const peer of sameFloorBlocks) {
-    if (peer.type !== 'grill_wall' && peer.type !== 'boundary_wall') continue;
+    if (peer.type !== 'railing' && peer.type !== 'grill_wall' && peer.type !== 'boundary_wall') continue;
     for (const part of getBlockWorldParts(peer)) {
       if (isHoriz) {
         if (part.yFt - 0.65 > edgeCoord || part.yFt + part.depthFt + 0.65 < edgeCoord) continue;
@@ -717,7 +721,22 @@ function addBlockWindow3D(params: {
   const innerH = Math.max(0.3, winH - frameT * 2);
   const outwardSign = win.wall === 'top' || win.wall === 'left' ? -1 : 1;
 
-  if (win.isOpen) {
+  if (win.type === 'sliding') {
+    const pane = new THREE.BoxGeometry(innerW / 2, innerH, 0.055);
+    for (const track of [-1, 1]) {
+      const glass = new THREE.Mesh(pane, glassMat);
+      glass.position.set((win.isOpen ? -1 : track) * innerW / 4, winH / 2, track * 0.05);
+      glass.userData = winInteractData;
+      group.add(glass);
+      pickables.push(glass);
+      const stile = new THREE.Mesh(new THREE.BoxGeometry(0.08, innerH, 0.08), frameMat);
+      stile.position.copy(glass.position);
+      stile.position.x -= track * innerW / 4;
+      stile.userData = winInteractData;
+      group.add(stile);
+      pickables.push(stile);
+    }
+  } else if (win.isOpen) {
     const sashFrameMat = new THREE.MeshLambertMaterial({ color: 0x0284c7 });
     const addOpenSash = (hingeX: number, dirX: 1 | -1, leafW: number) => {
       const hinge = new THREE.Group();
@@ -1436,6 +1455,10 @@ function addDecor3D(params: {
   });
   const whiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
 
+  if (drawFurniture(block, localW, localL, h, addMesh)) {
+    worldGroup.add(group);
+    return;
+  }
   if (block.type === 'decor_bed') {
     const bw = localW * 0.94;
     const bl = localL * 0.95;
@@ -2999,6 +3022,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           }
         }
       }
+      if (block.type === 'decor_tv') extraBaseY += block.mountHeightFt ?? 3;
       if (block.type === 'decor_nameplate') {
         const mountFt = typeof block.mountHeightFt === 'number' ? block.mountHeightFt : 4.5;
         extraBaseY += Math.max(0, mountFt);
@@ -3070,6 +3094,23 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
         continue;
       }
 
+      if (block.type === 'railing') {
+        const y = baseY + extraBaseY;
+        addMetalRailingSegment3D({
+          parent: worldGroup,
+          ...railingCenterline(block),
+          y1: y,
+          y2: y,
+          railHeightFt: heightFt,
+          metalMat: new THREE.MeshLambertMaterial({
+            color: isSelected ? 0x1d4ed8 : block.color || (isDark ? 0x94a3b8 : 0x334155),
+          }),
+          pickables,
+          blockId: block.id,
+        });
+        continue;
+      }
+
       if (block.type === 'grill_wall') {
         addGrillWall3D({
           worldGroup,
@@ -3101,6 +3142,50 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
         continue;
       }
 
+      if (isFixture(block.type)) {
+        const item = fixtureGeometry(block);
+        const { x, z, w, d, bath, span, edge } = item;
+        const height = heightFt;
+        const box = (cx: number, cz: number, width: number, depth: number, h: number,
+          color: number, wall = false) => {
+          const translucent = wall && !isOpaque;
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(width, h, depth),
+            new THREE.MeshLambertMaterial({
+              color,
+              transparent: translucent,
+              opacity: translucent ? 0.36 : 1,
+              depthWrite: !translucent,
+            }));
+          mesh.position.set(cx, baseY + h / 2, cz);
+          if (translucent) {
+            const outline = new THREE.LineSegments(
+              new THREE.EdgesGeometry(mesh.geometry),
+              new THREE.LineBasicMaterial({
+                color: strokeStr, transparent: true, opacity: isSelected ? 0.9 : 0.45, depthWrite: false,
+              })
+            );
+            mesh.add(outline);
+          }
+          mesh.userData = { blockId: block.id };
+          worldGroup.add(mesh);
+          pickables.push(mesh);
+        };
+        box(x+w/2, z+d/2, w, d, bath ? 0.04 : height, isSelected ? 0x2563eb : bath ? 0x99d6db : 0x996441);
+        if (bath) {
+          for (const l of item.walls) {
+            box((l.x1+l.x2)/2, (l.z1+l.z2)/2, Math.abs(l.x2-l.x1) || 0.12,
+              Math.abs(l.z2-l.z1) || 0.12, height, 0xb8dce1, true);
+          }
+        } else {
+          const panels = Math.max(2, Math.ceil(span/2.5));
+          for (let i=1; i<panels; i++) {
+            const p = edge(i*span/panels, span);
+            box(p.x1, p.z1, 0.05, 0.05, height, 0x503321);
+          }
+        }
+        continue;
+      }
+
       const isGroundSlab =
         block.type === 'garden' || block.type === 'porch' || block.type === 'entry_veranda';
       const renderHeightFt = Math.max(0.06, heightFt);
@@ -3110,6 +3195,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
       const sameFloorBlocks = effectiveBlocks.filter((b) => b.floor === block.floor);
       const wallCutouts: Record<DoorWall, CutoutInterval[]> = {
         top: getWallCutouts({
+          renderSlidingGlass: true,
           block,
           wall: 'top',
           wallHeightFt: renderHeightFt,
@@ -3121,6 +3207,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           includeVoidOpenings: true,
         }),
         bottom: getWallCutouts({
+          renderSlidingGlass: true,
           block,
           wall: 'bottom',
           wallHeightFt: renderHeightFt,
@@ -3132,6 +3219,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           includeVoidOpenings: true,
         }),
         left: getWallCutouts({
+          renderSlidingGlass: true,
           block,
           wall: 'left',
           wallHeightFt: renderHeightFt,
@@ -3143,6 +3231,7 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
           includeVoidOpenings: true,
         }),
         right: getWallCutouts({
+          renderSlidingGlass: true,
           block,
           wall: 'right',
           wallHeightFt: renderHeightFt,
@@ -3207,8 +3296,11 @@ export const Floor3DView: React.FC<Floor3DViewProps> = ({
                   ? 0.65
                   : 0.46;
 
+      const finish = block.type === 'boundary_wall' && block.wallPattern && block.wallPattern !== 'plain'
+        ? wallTexture(block, renderHeightFt) : null;
       const boxMat = new THREE.MeshLambertMaterial({
-        color: vividColor,
+        color: finish ? 0xffffff : vividColor,
+        map: finish,
         transparent: isTransparentBlock,
         opacity: boxOpacity,
         depthWrite: isOpaque

@@ -1,3 +1,4 @@
+import { fixtureGeometry, isFixture } from './fixtures';
 import type { BlockDoorConfig, DoorWall, FloorBlock } from '../types/floor';
 import { getBlockDoors, getBlockWindows, isGateBlock, isNonAreaOverlayBlock } from './blocks';
 import { getBlockWorldParts, getUnionBoundaryLoops } from './mergeGeometry';
@@ -9,6 +10,13 @@ export interface WallSegment2D {
   z2: number;
   yMin: number;
   yMax: number;
+}
+
+export function railingCenterline({ xFt, yFt, widthFt, depthFt }: FloorBlock) {
+  const horizontal = widthFt >= depthFt;
+  const x1 = horizontal ? xFt : xFt + widthFt / 2;
+  const z1 = horizontal ? yFt + depthFt / 2 : yFt;
+  return { x1, z1, x2: horizontal ? xFt + widthFt : x1, z2: horizontal ? z1 : yFt + depthFt };
 }
 
 export interface FloorPad {
@@ -475,6 +483,7 @@ export function getWallCutouts(params: {
   wall: DoorWall;
   wallHeightFt: number;
   sameFloorBlocks: FloorBlock[];
+  renderSlidingGlass?: boolean;
   includeAllDoors: boolean;
   allBlocks?: FloorBlock[];
   floors?: number[];
@@ -555,9 +564,10 @@ export function getWallCutouts(params: {
     }
   }
 
-  // Own open windows (only when open)
+  // Sliding panes need a clear wall opening even when the glass is closed.
   for (const w of getBlockWindows(block)) {
-    if (!w.enabled || !w.isOpen || w.wall !== wall) continue;
+    if (!w.enabled || w.wall !== wall) continue;
+    if (w.type === 'sliding' ? !params.renderSlidingGlass : !w.isOpen) continue;
     const winW = Math.max(0.8, Math.min(w.widthFt, wallLen - 0.1));
     const sillY = Math.min(Math.max(0, w.sillHeightFt), Math.max(0, wallHeightFt - 0.8));
     const winH = Math.max(0.6, Math.min(w.heightFt, Math.max(0.6, wallHeightFt - sillY)));
@@ -745,6 +755,16 @@ export function buildWalkableWorld(params: {
     const baseY = floorBaseY[fl] || 0;
 
     for (const block of fBlocks) {
+      if (isFixture(block.type)) {
+        for (const wall of fixtureGeometry(block).walls) {
+          walls.push({ ...wall, yMin: baseY, yMax: baseY + getBlockHeight(block, fl) });
+        }
+        continue;
+      }
+      if (block.type === 'railing') {
+        walls.push({ ...railingCenterline(block), yMin: baseY, yMax: baseY + getBlockHeight(block, fl) });
+        continue;
+      }
       if (isNonAreaOverlayBlock(block.type)) continue;
       const h = Math.max(0.06, getBlockHeight(block, fl));
       const worldParts = getBlockWorldParts(block);
@@ -779,6 +799,19 @@ export function buildWalkableWorld(params: {
         const hasOwnDoor = getBlockDoors(block).some((d) => d.enabled);
         if (!hasOwnDoor) {
           continue;
+        }
+      }
+
+      // An exposed ceiling is a terrace even without a room on the floor above.
+      // Keep the stairwell open so the player can descend the ramp again.
+      if (
+        h >= (params.floorHeightsFt[fl] || 10) - 0.01 &&
+        block.type !== 'staircase' && block.type !== 'stair_closure' &&
+        block.type !== 'boundary_wall' && block.type !== 'grill_wall' &&
+        !isGateBlock(block.type)
+      ) {
+        for (const p of worldParts) {
+          pads.push({ x1: p.xFt, z1: p.yFt, x2: p.xFt + p.widthFt, z2: p.yFt + p.depthFt, yTop: baseY + h });
         }
       }
 

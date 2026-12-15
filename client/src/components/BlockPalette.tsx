@@ -30,7 +30,7 @@ const CATEGORIES: Array<{ id: string; title: string; types: RoomBlockType[] }> =
   {
     id: 'private',
     title: 'Bedrooms & Study',
-    types: ['bedroom', 'master_bedroom', 'study'],
+    types: ['bedroom', 'master_bedroom', 'wardrobe', 'attached_bathroom', 'study'],
   },
   {
     id: 'service',
@@ -40,7 +40,7 @@ const CATEGORIES: Array<{ id: string; title: string; types: RoomBlockType[] }> =
   {
     id: 'circulation',
     title: 'Stairs & Passages',
-    types: ['staircase', 'stair_closure', 'corridor'],
+    types: ['staircase', 'stair_closure', 'railing', 'corridor'],
   },
   {
     id: 'outdoor',
@@ -50,6 +50,7 @@ const CATEGORIES: Array<{ id: string; title: string; types: RoomBlockType[] }> =
       'garden',
       'open_to_sky',
       'boundary_wall',
+      'sliding_window',
       'grill_wall',
       'gate_double',
       'gate_sliding',
@@ -77,6 +78,16 @@ const CATEGORIES: Array<{ id: string; title: string; types: RoomBlockType[] }> =
     id: 'decor',
     title: 'Furniture, Kitchen & Plants',
     types: [
+      'decor_fridge_single',
+      'decor_fridge_double',
+      'decor_chair_dining',
+      'decor_chair_arm',
+      'decor_chair_office',
+      'decor_table_coffee',
+      'decor_table_study',
+      'decor_table_round',
+      'decor_table_dining',
+      'decor_tv',
       'decor_bed',
       'decor_sofa',
       'decor_kitchen_single',
